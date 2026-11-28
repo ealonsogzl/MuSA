@@ -105,6 +105,16 @@ def pre_cheks():
     if cfg.spatial_in_mem and cfg.parallelization == "HPC.array":
         raise Exception("spatial_in_mem not compatible with HPC.array")
 
+    if (
+        cfg.spatial_in_mem
+        and cfg.restart_run
+        and cfg.implementation == "Spatial_propagation"
+    ):
+        raise Exception(
+            "restart_run needs spatial_in_mem = False: the ensembles of the "
+            "previous windows were only kept in memory"
+        )
+
     if len(cfg.obs_error_var_names) < len(cfg.var_to_assim):
         raise Exception(
             "obs_error_var_names needs one name per var_to_assim (they are "
