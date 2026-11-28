@@ -810,7 +810,9 @@ def cache_forcing_arrays(
         array_nc = data_block[:, lat_idx - block[0], lon_idx - block[2]].copy()
 
         if len(del_t) != len(array_nc):
-            raise Exception("date_end - date_ini longuer than forcing")
+            raise Exception(
+                "The forcing files must cover exactly date_ini to date_end"
+            )
 
         arrays[name] = array_nc
 
@@ -879,7 +881,9 @@ def nc_array_forcing(
     array_nc = np.array(array_nc)
 
     if len(del_t) != len(array_nc):
-        raise Exception("date_end - date_ini longuer than forcing")
+        raise Exception(
+            "The forcing files must cover exactly date_ini to date_end"
+        )
 
     return array_nc
 

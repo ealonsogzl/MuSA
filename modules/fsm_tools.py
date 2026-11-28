@@ -1569,7 +1569,9 @@ def forcing_table(lat_idx, lon_idx, step=0):
         forcing_df = unit_conversion(forcing_df)
 
         if len(del_t) != len(forcing_df.index):
-            raise Exception("date_end - date_ini longuer than forcing")
+            raise Exception(
+                "The forcing files must cover exactly date_ini to date_end"
+            )
 
         # write intermediate file to avoid re-reading the nc files
         if cfg.save_int_forcing:
