@@ -115,6 +115,15 @@ def pre_cheks():
             "previous windows were only kept in memory"
         )
 
+    if (
+        cfg.run_smrt
+        and cfg.numerical_model in ("FSM2", "FSM2mem")
+        and len(cfg.Dzsnow) != 3
+    ):
+        raise Exception(
+            "run_smrt with FSM2 and FSM2mem needs 3 snow layers (Dzsnow)"
+        )
+
     if len(cfg.obs_error_var_names) < len(cfg.var_to_assim):
         raise Exception(
             "obs_error_var_names needs one name per var_to_assim (they are "

@@ -620,8 +620,12 @@ def model_read_output(fsm_path, step, read_dump=True):
 
     if read_dump:
         dump_dir = os.path.join(fsm_path, "out_dump")
+        # one column per layer: 4 soil layers and len(Dzsnow) snow layers
         dump = pd.read_csv(
-            dump_dir, header=None, sep="\\s+", names=list(range(4))
+            dump_dir,
+            header=None,
+            sep="\\s+",
+            names=list(range(max(4, len(cfg.Dzsnow)))),
         )
         dump.index = [
             "Nsnow",
