@@ -372,6 +372,21 @@ def perturb_parameters(
     if update and len(vars_to_perturbate) != len(noise):
         raise Exception("""Something wrong with kalman noise""")
 
+    # Clear messages instead of a KeyError
+    for var_tmp in vars_to_perturbate:
+        if var_tmp not in forcing_copy.columns:
+            raise Exception(
+                "vars_to_perturbate: {} is not an input of {} ({})".format(
+                    var_tmp, cfg.numerical_model, list(forcing_copy.columns)
+                )
+            )
+        if var_tmp not in mean_errors or var_tmp not in sd_errors:
+            raise Exception(
+                "vars_to_perturbate: add {} to mean_errors and sd_errors "
+                "(and upper_bounds, lower_bounds and dyn_noise) in "
+                "constants.py".format(var_tmp)
+            )
+
     # Loop over perturbation vars
     for idv in range(len(vars_to_perturbate)):
 

@@ -678,6 +678,15 @@ def create_corelated_nc(prior_id):
     upper_bounds = cnt.upper_bounds
     lower_bounds = cnt.lower_bounds
 
+    # Clear message instead of a KeyError (as in met.perturb_parameters)
+    for var in vars_to_perturbate:
+        if var not in mean_errors or var not in sd_errors:
+            raise Exception(
+                "vars_to_perturbate: add {} to mean_errors and sd_errors "
+                "(and upper_bounds, lower_bounds and dyn_noise) in "
+                "constants.py".format(var)
+            )
+
     N = cfg.ensemble_members
     n_lats, n_lons = ifn.get_dims()
 
