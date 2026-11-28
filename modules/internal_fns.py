@@ -380,22 +380,27 @@ def pool_wrap(func, inputs, nprocess, timeout=None):
     `inputs` = lista de tuplas.
     Devuelve la lista de resultados de func().
     """
+    # Cells per task as the default of starmap (4 tasks per process).
+    # With multiprocessing each process gets them consecutive (the order
+    # of expand_grid), so it reads their forcing in one pass. HPC.array
+    # tasks get every n-th cell: one cell per pass, as before. Arguments
+    # shared by all the cells (e.g. the ensembles with spatial_in_mem) are
+    # sent once per task, not once per cell.
+    chunksize = max(1, -(-len(inputs) // (4 * nprocess)))
+    block = chunksize if cfg.parallelization == "multiprocessing" else 1
+
     if cfg.MPI:
-        with MPIPoolExecutor() as pool:
+        with MPIPoolExecutor(
+            initializer=set_forcing_block, initargs=(block,)
+        ) as pool:
             # list: get the results here, so that an error in a worker stops
             # MuSA as with multiprocessing (nobody reads a lazy iterator
             # when in_mem = False, and its errors were lost). No timeout:
             # it is ignored with MPI (see pre_cheks), the pool cannot kill
             # its workers
-            return list(pool.starmap(func, inputs))
+            return list(pool.starmap(func, inputs, chunksize=chunksize))
 
     else:
-        # Cells per task as the default of starmap (4 tasks per process).
-        # With multiprocessing each process gets them consecutive (the order
-        # of expand_grid), so it reads their forcing in one pass. HPC.array
-        # tasks get every n-th cell: one cell per pass, as before.
-        chunksize = max(1, -(-len(inputs) // (4 * nprocess)))
-        block = chunksize if cfg.parallelization == "multiprocessing" else 1
         with mp.Pool(
             processes=nprocess,
             initializer=set_forcing_block,
