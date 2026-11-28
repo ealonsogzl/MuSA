@@ -442,9 +442,8 @@ def model_forcing_wrt(forcing_df, temp_dest, step=0):
 # ---------------------------------------------------------------------------
 
 
-# Order used by FSM2's out_dump (FSM2.F90).  Row positions are important:
-# modules.fsm_tools reads the file in this order, regardless of the labels it
-# assigns to the resulting DataFrame.
+# Order used by FSM2's out_dump (FSM2.F90), the same rows and labels as
+# modules.fsm_tools reads. Row positions are important.
 _DUMP_ROWS = (
     ("albs", "scalar"),
     ("Dsnw", "snow"),

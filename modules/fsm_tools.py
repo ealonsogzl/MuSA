@@ -627,13 +627,14 @@ def model_read_output(fsm_path, step, read_dump=True):
             sep="\\s+",
             names=list(range(max(4, len(cfg.Dzsnow)))),
         )
+        # rows in the order of FSM2.F90 (write(udmp,*) at the end of the run)
         dump.index = [
-            "Nsnow",
             "albs",
             "Dsnw",
+            "Nsnow",
             "Qcan",
             "Rgrn",
-            "Slice",
+            "Sice",
             "Sliq",
             "Sveg",
             "Tcan",
