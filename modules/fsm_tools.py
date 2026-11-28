@@ -478,12 +478,14 @@ def model_compile_HPC(HPC_task_id):
     if HPC_task_id == 0:
         model_compile()
     else:
-        while True:
-            if os.path.isfile(file_name):
-                time.sleep(5)
-                break
-            else:
-                time.sleep(5)
+        # If task 0 fails (e.g. FSM2 does not compile), it leaves a mark
+        # (main.py) and this task stops instead of waiting forever
+        import modules.spatialMuSA as spM
+
+        while not os.path.isfile(file_name):
+            spM.check_failed_tasks()
+            time.sleep(5)
+        time.sleep(5)
 
 
 def model_run(fsm_path):

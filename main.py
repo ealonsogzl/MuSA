@@ -385,9 +385,8 @@ if __name__ == "__main__":
     try:
         MuSA()
     except Exception:
-        if (
-            cfg.implementation == "Spatial_propagation"
-            and cfg.parallelization == "HPC.array"
-        ):
+        # The other tasks may be waiting for this one (spatial ensembles or,
+        # in task 0, the FSM2 binary)
+        if cfg.parallelization == "HPC.array":
             spM.mark_failed_task(sys.argv[3])
         raise
