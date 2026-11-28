@@ -459,6 +459,13 @@ def model_compile():
     bash_command = "cd " + fsm_path + " && " + "./compil.sh"
     subprocess.call(bash_command, shell=True)
 
+    # Otherwise MuSA goes on and fails later when running FSM2
+    if not os.path.isfile(bin_name):
+        raise Exception(
+            "FSM2 compilation failed, see the messages above (is gfortran "
+            "installed?)"
+        )
+
 
 def model_compile_HPC(HPC_task_id):
     # Compile FSM in the first HPC task
