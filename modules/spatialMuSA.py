@@ -818,14 +818,8 @@ def domain_steps():
     date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
     date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
 
-    del_t = np.asarray(
-        [
-            date_ini + dt.timedelta(hours=x)
-            for x in range(
-                int((date_end - date_ini).total_seconds() / 3600) + 1
-            )
-        ]
-    )
+    # Same timesteps (cfg.dt) as ifn.simulation_steps
+    del_t = ifn.generate_dates(date_ini, date_end)
     days = [date.day for date in del_t]
     months = [date.month for date in del_t]
     hours = [date.hour for date in del_t]
@@ -836,7 +830,9 @@ def domain_steps():
         & (np.asarray(hours) == 0)
     )
 
-    return season_ini_cuts
+    # The first window starts at date_ini even if it is not a season start,
+    # as in ifn.simulation_steps (otherwise no window or a filter error)
+    return np.unique(np.append(0, season_ini_cuts[:, 0]))
 
 
 def prepare_forcing(lat_idx, lon_idx, step):
