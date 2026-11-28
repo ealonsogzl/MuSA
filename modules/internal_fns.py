@@ -143,6 +143,17 @@ def pre_cheks():
             )
         )
 
+    # An observation before date_ini would silently go to the first timestep
+    # (and one after date_end gives an IndexError)
+    date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
+    date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
+    outside = [d for d in get_dates_obs() if not date_ini <= d <= date_end]
+    if outside:
+        raise Exception(
+            "{} dates_obs out of date_ini - date_end (first: {}). Remove "
+            "them and their observation files".format(len(outside), outside[0])
+        )
+
 
 def last_line(filename):
     with open(filename, "r") as file:
