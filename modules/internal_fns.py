@@ -883,6 +883,18 @@ def nc_idx():
     lat_idx = (np.abs(lats - lat)).argmin()
     lon_idx = (np.abs(lons - lon)).argmin()
 
+    # A point out of the grid would silently get the nearest border cell
+    for name, value, axis in (("aws_lat", lat, lats), ("aws_lon", lon, lons)):
+        if len(axis) < 2:  # a single cell, nothing to compare with
+            continue
+        half = np.abs(np.diff(axis)).max() / 2
+        if not axis.min() - half <= value <= axis.max() + half:
+            raise Exception(
+                "{} = {} is out of the forcing grid ({} to {})".format(
+                    name, value, axis.min(), axis.max()
+                )
+            )
+
     return lat_idx, lon_idx
 
 
