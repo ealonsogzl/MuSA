@@ -922,12 +922,16 @@ def nc_idx():
     lat_idx = (np.abs(lats - lat)).argmin()
     lon_idx = (np.abs(lons - lon)).argmin()
 
-    # A point out of the grid would silently get the nearest border cell
+    # A point far from the grid (e.g. wrong coordinates or projection) would
+    # silently get the nearest border cell. A station just outside the edge
+    # (coordinate precision) is accepted: up to one cell beyond the outer
+    # cell centres, as in the example of the repository (half a cell was
+    # too strict for it)
     for name, value, axis in (("aws_lat", lat, lats), ("aws_lon", lon, lons)):
         if len(axis) < 2:  # a single cell, nothing to compare with
             continue
-        half = np.abs(np.diff(axis)).max() / 2
-        if not axis.min() - half <= value <= axis.max() + half:
+        cell = np.abs(np.diff(axis)).max()
+        if not axis.min() - cell <= value <= axis.max() + cell:
             raise Exception(
                 "{} = {} is out of the forcing grid ({} to {})".format(
                     name, value, axis.min(), axis.max()
