@@ -383,10 +383,11 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
     # sent once per task, not once per cell.
     chunksize = max(1, -(-len(inputs) // (tasks_per_process * nprocess)))
     block = chunksize if cfg.parallelization == "multiprocessing" else 1
+    initargs = (block, os.environ.get("MUSA_RUN_ID"))
 
     if cfg.MPI:
         with MPIPoolExecutor(
-            initializer=set_forcing_block, initargs=(block,)
+            initializer=set_forcing_block, initargs=initargs
         ) as pool:
             # list: get the results here, so that an error in a worker stops
             # MuSA as with multiprocessing (nobody reads a lazy iterator
@@ -403,7 +404,7 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
         max_workers=min(nprocess, 61) if os.name == "nt" else nprocess,
         mp_context=mp.get_context(),  # spawn, see main.py
         initializer=set_forcing_block,
-        initargs=(block,),
+        initargs=initargs,
     )
     try:
         # timeout: for the whole chunk, from now
@@ -726,10 +727,62 @@ _FORCING_BLOCK = {}
 _FORCING_BLOCK_CELLS = 1
 
 
-def set_forcing_block(ncells):
-    """Cells read per pass over the forcing files (pool initializer)."""
+def set_forcing_block(ncells, run_id=None):
+    """
+    Pool initializer: cells read per pass over the forcing files, and the
+    id of the run (MPI workers do not inherit it from the environment).
+    """
     global _FORCING_BLOCK_CELLS
     _FORCING_BLOCK_CELLS = max(1, int(ncells))
+    if run_id:
+        os.environ["MUSA_RUN_ID"] = run_id
+
+
+# Spatial_propagation reads the forcing of every cell in every DA window.
+# The first window keeps a copy of it for the others in a folder of this run
+# (MUSA_RUN_ID, set by main.py), removed at the end. Intermediate files of
+# other runs are only read with restart_forcing.
+def _run_forcing_file(final_directory):
+    run_id = os.environ.get("MUSA_RUN_ID")
+    if not run_id:
+        return None
+    folder, name = os.path.split(final_directory)
+    return os.path.join(folder, "run_" + run_id, name)
+
+
+def read_intermediate_forcing(final_directory, step):
+    """Forcing of the cell already read, or None (see above)."""
+    if cfg.restart_forcing and os.path.exists(final_directory):
+        return io_read(final_directory)
+    run_file = _run_forcing_file(final_directory)
+    if (
+        cfg.implementation == "Spatial_propagation"
+        and step != 0
+        and run_file
+        and os.path.exists(run_file)
+    ):
+        return io_read(run_file)
+    return None
+
+
+def write_intermediate_forcing(final_directory, forcing_df):
+    """save_int_forcing, and the copy of this run (Spatial_propagation)."""
+    if cfg.save_int_forcing:
+        io_write(final_directory, forcing_df)
+    run_file = _run_forcing_file(final_directory)
+    if cfg.implementation == "Spatial_propagation" and run_file:
+        os.makedirs(os.path.dirname(run_file), exist_ok=True)
+        io_write(run_file, forcing_df)
+
+
+def remove_run_forcing():
+    """Remove the forcing copies of this run (end of the run)."""
+    run_id = os.environ.get("MUSA_RUN_ID")
+    if run_id:
+        shutil.rmtree(
+            os.path.join(cfg.intermediate_path, "run_" + run_id),
+            ignore_errors=True,
+        )
 
 
 def _forcing_block_window(lat_idx, lon_idx, n_lat, n_lon, ncells):

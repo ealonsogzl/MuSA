@@ -220,6 +220,43 @@ class TestPool(unittest.TestCase):
             self.run_pool(helpers.cell_sleeps, [0, 5], timeout=1)
 
 
+class TestForcingCopies(unittest.TestCase):
+    """Spatial_propagation reuses the forcing read in the first window."""
+
+    def test_copies_of_this_run(self):
+        import os
+        import tempfile
+
+        import pandas as pd
+
+        folder = tempfile.mkdtemp()
+        cell = os.path.join(folder, "1_1.pkl")
+        stale = pd.DataFrame({"Ta": [1.0]})
+        ifn.io_write(cell, stale)  # left by a previous run
+        new = pd.DataFrame({"Ta": [2.0]})
+        os.environ["MUSA_RUN_ID"] = "test"
+        try:
+            with config(implementation="Spatial_propagation",
+                        save_int_forcing=False, restart_forcing=False,
+                        intermediate_path=folder):
+                self.assertIsNone(ifn.read_intermediate_forcing(cell, 1))
+                ifn.write_intermediate_forcing(cell, new)
+                self.assertIsNone(ifn.read_intermediate_forcing(cell, 0))
+                self.assertEqual(
+                    ifn.read_intermediate_forcing(cell, 1)["Ta"][0], 2.0
+                )
+                with config(restart_forcing=True):
+                    self.assertEqual(
+                        ifn.read_intermediate_forcing(cell, 1)["Ta"][0], 1.0
+                    )
+                ifn.remove_run_forcing()
+                self.assertFalse(
+                    os.path.exists(os.path.join(folder, "run_test"))
+                )
+        finally:
+            del os.environ["MUSA_RUN_ID"]
+
+
 class TestResults(unittest.TestCase):
     def test_tables(self):
         del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")

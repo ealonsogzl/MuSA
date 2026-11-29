@@ -739,15 +739,10 @@ def forcing_table(lat_idx, lon_idx, step=0):
         intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
     )
 
-    # try to read the forcing from a dumped file
-    if os.path.exists(final_directory) and (
-        cfg.restart_forcing
-        or (cfg.implementation == "Spatial_propagation" and step != 0)
-    ):
-
-        forcing_df = ifn.io_read(final_directory)
-
-    else:
+    # forcing already read (restart_forcing, or a previous window of this
+    # Spatial_propagation run)
+    forcing_df = ifn.read_intermediate_forcing(final_directory, step)
+    if forcing_df is None:
 
         # Open each forcing file once and extract every variable needed by
         # this model, instead of one full pass over the files per variable.
@@ -1361,8 +1356,7 @@ def forcing_table(lat_idx, lon_idx, step=0):
         ifn.check_forcing_period(len(forcing_df.index), del_t)
 
         # write intermediate file to avoid re-reading the nc files
-        if cfg.save_int_forcing:
-            ifn.io_write(final_directory, forcing_df)
+        ifn.write_intermediate_forcing(final_directory, forcing_df)
 
     return forcing_df
 

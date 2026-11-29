@@ -12,7 +12,9 @@ from modules.models import import_model
 
 model = import_model()
 import numpy as np
+import os
 import sys
+import uuid
 
 if cfg.parallelization == "multiprocessing":
     import multiprocessing as mp
@@ -373,6 +375,10 @@ if __name__ == "__main__":
     check_platform()
     ifn.pre_cheks()
 
+    # Id of this run (process), for the forcing copies of Spatial_propagation
+    # (internal_fns.read_intermediate_forcing)
+    os.environ["MUSA_RUN_ID"] = uuid.uuid4().hex[:12]
+
     try:
         MuSA()
     except Exception:
@@ -381,3 +387,5 @@ if __name__ == "__main__":
         if cfg.parallelization == "HPC.array":
             spM.mark_failed_task(sys.argv[3])
         raise
+    finally:
+        ifn.remove_run_forcing()
