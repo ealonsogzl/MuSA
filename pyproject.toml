@@ -1,0 +1,36 @@
+[project]
+name = "MuSA"
+description = "MuSA: The Multiple Snow Assimilation system"
+authors = [
+    { name = "Esteban Alonso-González", email = "alonsoe@ipe.csic.es" }
+]
+version = "2.4.2"
+requires-python = ">=3.12"
+readme = "README.md"
+license = "GPL-3.0"
+dependencies = [
+    "numpy",
+    "pandas",
+    "scipy",
+    "scikit-learn",
+    "statsmodels",
+    "numba",
+    "netCDF4",
+    "blosc",
+    "threadpoolctl",
+]
+
+[project.optional-dependencies]
+smrt   = ["xarray", "joblib", "pandas-downcast", "smrt"]
+plot   = ["matplotlib"]             # helpers/plot_example.py
+all    = ["musa[smrt,plot]"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["config", "constants", "main", "pre_main_spatial"]
+
+[tool.setuptools.packages.find]
+include = ["modules*", "helpers*"]
