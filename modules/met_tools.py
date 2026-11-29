@@ -29,6 +29,20 @@ def pp_psychrometric(ta2, rh2, precc, ret_fr=False):
     rh2 = np.broadcast_to(rh2, shape).reshape(-1)
     precc = np.broadcast_to(precc, shape).reshape(-1)
 
+    # Without precipitation both phases are 0: solve only the other
+    # timesteps (most of them are dry). Every timestep is computed on its
+    # own, so the results are the same. Non-finite inputs keep their NaN.
+    if not ret_fr:
+        wet = ~((precc == 0) & np.isfinite(ta2) & np.isfinite(rh2))
+        if not wet.all():
+            liquid_prec = np.zeros(precc.shape)
+            solid_prec = np.zeros(precc.shape)
+            if wet.any():
+                liquid_prec[wet], solid_prec[wet] = pp_psychrometric(
+                    ta2[wet], rh2[wet], precc[wet]
+                )
+            return liquid_prec.reshape(shape), solid_prec.reshape(shape)
+
     tc = ta2 - cnt.KELVING_CONVER
 
     # Latent heat [J kg-1]
