@@ -816,10 +816,7 @@ def cache_forcing_arrays(
     for name, data_block in block[4].items():
         array_nc = data_block[:, lat_idx - block[0], lon_idx - block[2]].copy()
 
-        if len(del_t) != len(array_nc):
-            raise Exception(
-                "The forcing files must cover exactly date_ini to date_end"
-            )
+        check_forcing_period(len(array_nc), del_t)
 
         arrays[name] = array_nc
 
@@ -887,10 +884,7 @@ def nc_array_forcing(
 
     array_nc = np.array(array_nc)
 
-    if len(del_t) != len(array_nc):
-        raise Exception(
-            "The forcing files must cover exactly date_ini to date_end"
-        )
+    check_forcing_period(len(array_nc), del_t)
 
     return array_nc
 
@@ -981,12 +975,36 @@ def expand_grid():
     return grid
 
 
+def season_window_starts(del_t):
+    """
+    First timestep of each smoother DA window: date_ini and every season
+    start (season_ini_month/season_ini_day at 00:00). Also the windows of
+    Spatial_propagation (spatialMuSA.domain_steps).
+    """
+    times = pd.DatetimeIndex(del_t)
+    season_ini_cuts = np.flatnonzero(
+        (times.day == cfg.season_ini_day)
+        & (times.month == cfg.season_ini_month)
+        & (times.hour == 0)
+    )
+    return np.unique(np.append(0, season_ini_cuts))
+
+
+def check_forcing_period(n_forcing, del_t):
+    """The forcing files must cover exactly date_ini to date_end."""
+    if n_forcing != len(del_t):
+        raise Exception(
+            "The forcing files must cover exactly date_ini to date_end ({} "
+            "timesteps in the files, {} from date_ini to date_end)".format(
+                n_forcing, len(del_t)
+            )
+        )
+
+
 def simulation_steps(observations, dates_obs):
 
     date_ini = cfg.date_ini
     date_end = cfg.date_end
-    season_ini_day = cfg.season_ini_day
-    season_ini_month = cfg.season_ini_month
     da_algorithm = cfg.da_algorithm
 
     date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
@@ -1005,16 +1023,6 @@ def simulation_steps(observations, dates_obs):
         obs_values = observations[obs_idx, :]
         check = ~np.all(np.isnan(obs_values), axis=1)
         obs_idx = obs_idx[check]
-
-    days = [date.day for date in del_t]
-    months = [date.month for date in del_t]
-    hours = [date.hour for date in del_t]
-
-    season_ini_cuts = np.argwhere(
-        (np.asarray(days) == season_ini_day)
-        & (np.asarray(months) == season_ini_month)
-        & (np.asarray(hours) == 0)
-    )
 
     if cfg.load_prev_run:
         assimilation_steps = 0
@@ -1046,7 +1054,7 @@ def simulation_steps(observations, dates_obs):
             "ProPBS",
             "AdaPBS",
         ]:
-            assimilation_steps = season_ini_cuts[:, 0]
+            assimilation_steps = season_window_starts(del_t)
         elif da_algorithm in ["PF", "EnKF", "IEnKF"]:
             # HACK: I add one to easy the subset of the forcing
             assimilation_steps = obs_idx + 1

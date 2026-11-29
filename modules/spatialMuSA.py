@@ -810,30 +810,11 @@ def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr):
 
 
 def domain_steps():
+    """First timestep of each DA window (the same as for the smoothers)."""
+    date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
+    date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
 
-    date_ini = cfg.date_ini
-    date_end = cfg.date_end
-    season_ini_day = cfg.season_ini_day
-    season_ini_month = cfg.season_ini_month
-
-    date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
-    date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
-
-    # Same timesteps (cfg.dt) as ifn.simulation_steps
-    del_t = ifn.generate_dates(date_ini, date_end)
-    days = [date.day for date in del_t]
-    months = [date.month for date in del_t]
-    hours = [date.hour for date in del_t]
-
-    season_ini_cuts = np.argwhere(
-        (np.asarray(days) == season_ini_day)
-        & (np.asarray(months) == season_ini_month)
-        & (np.asarray(hours) == 0)
-    )
-
-    # The first window starts at date_ini even if it is not a season start,
-    # as in ifn.simulation_steps (otherwise no window or a filter error)
-    return np.unique(np.append(0, season_ini_cuts[:, 0]))
+    return ifn.season_window_starts(ifn.generate_dates(date_ini, date_end))
 
 
 def prepare_forcing(lat_idx, lon_idx, step):
