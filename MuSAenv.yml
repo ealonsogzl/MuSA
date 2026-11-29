@@ -26,7 +26,7 @@ dependencies:
   # Fortran compiler used to build FSM2
   - gfortran
   # MPI parallelization (MPI = True)
-  - mpi4py
+  - mpi4py>=3.1  # MPIPoolExecutor(initializer=...)
   # Dependencies of SMRT (run_smrt = True), which is installed with pip below
   - xarray
   - joblib
