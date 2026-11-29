@@ -19,18 +19,9 @@ import multiprocessing as mp
 import pandas as pd
 import config as cfg
 
-if cfg.numerical_model == "FSM2":
-    import modules.fsm_tools as model
-elif cfg.numerical_model == "FSM2mem":
-    import modules.fsm2_mem_tools as model
-elif cfg.numerical_model == "dIm":
-    import modules.dIm_tools as model
-elif cfg.numerical_model == "snow17":
-    import modules.snow17_tools as model
-elif cfg.numerical_model == "SNOWPACK":
-    import modules.snowpack_tools as model
-else:
-    raise Exception("Model not implemented")
+from modules.models import import_model, import_smrt
+
+model = import_model()
 import pickle
 import blosc
 import warnings
@@ -1093,10 +1084,7 @@ def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
     else:
         raise Exception("Numerical model not implemented")
     if cfg.run_smrt:  # Tb columns, NaN without observations
-        if cfg.numerical_model == "SNOWPACK":
-            import modules.SNOWPACK2SMRT as smrt
-        else:
-            import modules.FSM2SMRT as smrt
+        smrt = import_smrt()
         state = smrt.run_SMRT([], state, real_forcing["k"].values[0])
     state.columns = list(model.model_columns)
 

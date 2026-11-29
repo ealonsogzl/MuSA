@@ -14,18 +14,9 @@ from scipy.linalg import sqrtm
 import config as cfg
 import constants as cnt
 
-if cfg.numerical_model == "FSM2":
-    import modules.fsm_tools as model
-elif cfg.numerical_model == "FSM2mem":
-    import modules.fsm2_mem_tools as model
-elif cfg.numerical_model == "dIm":
-    import modules.dIm_tools as model
-elif cfg.numerical_model == "snow17":
-    import modules.snow17_tools as model
-elif cfg.numerical_model == "SNOWPACK":
-    import modules.snowpack_tools as model
-else:
-    raise Exception("Model not implemented")
+from modules.models import import_model
+
+model = import_model()
 import modules.met_tools as met
 from sklearn.gaussian_process import GaussianProcessRegressor
 import sklearn.gaussian_process.kernels as krn

@@ -12,27 +12,11 @@ import pandas as pd
 import os
 import shutil
 
-if cfg.numerical_model == "FSM2":
-    import modules.fsm_tools as model
+from modules.models import import_model, import_smrt
 
-    if cfg.run_smrt:
-        import modules.FSM2SMRT as smrt
-elif cfg.numerical_model == "FSM2mem":
-    import modules.fsm2_mem_tools as model
-
-    if cfg.run_smrt:
-        import modules.FSM2SMRT as smrt
-elif cfg.numerical_model == "dIm":
-    import modules.dIm_tools as model
-elif cfg.numerical_model == "snow17":
-    import modules.snow17_tools as model
-elif cfg.numerical_model == "SNOWPACK":
-    import modules.snowpack_tools as model
-
-    if cfg.run_smrt:
-        import modules.SNOWPACK2SMRT as smrt
-else:
-    raise Exception("Model not implemented")
+model = import_model()
+if cfg.run_smrt:
+    smrt = import_smrt()
 import modules.met_tools as met
 import modules.internal_fns as fns
 
