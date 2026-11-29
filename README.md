@@ -144,6 +144,22 @@ python main.py
 
 With `parallelization = "HPC.array"`, `pre_main_spatial.py` takes two arguments, the number of tasks and the task id (from 1): `python pre_main_spatial.py 1 1` generates all the prior maps in one process, and running `python pre_main_spatial.py njobs task_id` in `njobs` tasks splits the DA windows among them.
 
+#### Tests
+The [tests](tests) folder checks MuSA with the example of the repository (no extra packages needed). The fast tests take a few seconds:
+
+```
+conda activate MuSA
+python -m unittest discover -s tests -v
+```
+
+Complete runs of every implementation (several minutes; FSM2 needs gfortran), compared with [reference values](tests/reference_results.json):
+
+```
+MUSA_FULL_TESTS=1 python -m unittest discover -s tests -v
+```
+
+If a change is meant to change the results, check it and then update the reference values with `MUSA_FULL_TESTS=1 MUSA_UPDATE_REFERENCE=1 python -m unittest tests.test_runs`.
+
 ### How to cite and license
 This software is licensed under the GNU General Public License v3.0 (GPL-3.0).
 

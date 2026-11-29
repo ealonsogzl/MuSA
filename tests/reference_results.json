@@ -1,0 +1,50 @@
+{
+  "distributed_dIm_PBS": {
+    "cells": 9,
+    "error_open_loop": 2.414019735481322,
+    "error_posterior": 1.2359597879321942,
+    "mean_posterior": 2.644858348213769,
+    "observations": 153,
+    "posterior_nan": 0.0
+  },
+  "point_FSM2_PBS": {
+    "cells": 1,
+    "error_open_loop": 3.2594282521921047,
+    "error_posterior": 1.0237608113709618,
+    "mean_posterior": 2.8180157910375034,
+    "observations": 17,
+    "posterior_nan": 0.0
+  },
+  "point_FSM2mem_EnKF": {
+    "cells": 1,
+    "error_open_loop": 3.259403704720385,
+    "error_posterior": 0.6876018047332764,
+    "mean_posterior": 4.259686631314895,
+    "observations": 17,
+    "posterior_nan": 0.0
+  },
+  "point_dIm_PBS": {
+    "cells": 1,
+    "error_open_loop": 2.96008242929683,
+    "error_posterior": 1.4880825701881857,
+    "mean_posterior": 4.099807683159323,
+    "observations": 17,
+    "posterior_nan": 0.0
+  },
+  "point_snow17_IES": {
+    "cells": 1,
+    "error_open_loop": 2.7886810011285195,
+    "error_posterior": 0.5967684002483592,
+    "mean_posterior": 3.6412867938770965,
+    "observations": 17,
+    "posterior_nan": 0.0
+  },
+  "spatial_FSM2mem_IES": {
+    "cells": 9,
+    "error_open_loop": 2.700595456072026,
+    "error_posterior": 1.083534361064142,
+    "mean_posterior": 2.3704633491685967,
+    "observations": 153,
+    "posterior_nan": 0.0
+  }
+}

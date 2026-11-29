@@ -1,0 +1,195 @@
+"""
+Fast tests of MuSA functions (seconds), with the example of the repository.
+Run from the repository folder:
+
+    python -m unittest discover -s tests -v
+"""
+
+import datetime as dt
+import unittest
+import warnings
+
+import numpy as np
+
+from tests.helpers import config
+
+import modules.internal_fns as ifn  # noqa: E402
+import modules.met_tools as met  # noqa: E402
+import modules.models as models  # noqa: E402
+import modules.results as res  # noqa: E402
+import modules.spatialMuSA as spM  # noqa: E402
+
+
+def dates(ini, end):
+    return ifn.generate_dates(
+        dt.datetime.strptime(ini, "%Y-%m-%d %H:%M"),
+        dt.datetime.strptime(end, "%Y-%m-%d %H:%M"),
+    )
+
+
+class TestDates(unittest.TestCase):
+    def test_hourly(self):
+        self.assertEqual(len(dates("2019-01-01 00:00", "2019-01-02 00:00")), 25)
+
+    def test_dt_read_when_called(self):
+        with config(dt=10800):
+            self.assertEqual(
+                len(dates("2019-01-01 00:00", "2019-01-02 00:00")), 9
+            )
+
+    def test_end_not_in_timestep(self):
+        with config(dt=10800):
+            with self.assertRaises(Exception):
+                dates("2019-01-01 00:00", "2019-01-01 23:00")
+
+
+class TestWindows(unittest.TestCase):
+    """Smoother windows: point/distributed and spatial must be the same."""
+
+    def windows(self, **values):
+        with config(da_algorithm="IES", da_DAW=None, load_prev_run=False,
+                    **values):
+            del_t = dates(values["date_ini"], values["date_end"])
+            point = ifn.simulation_steps(
+                np.full(len(del_t), np.nan), np.asarray([])
+            )["Assimilation_steps"][:-1]
+            spatial = spM.domain_steps()
+        np.testing.assert_array_equal(point, spatial)
+        return list(spatial)
+
+    def test_default(self):
+        w = self.windows(date_ini="2018-09-01 00:00",
+                         date_end="2020-08-30 23:00")
+        self.assertEqual(w, [0, 8760])
+
+    def test_season_start_after_date_ini(self):
+        w = self.windows(date_ini="2018-09-01 00:00",
+                         date_end="2020-08-30 23:00",
+                         season_ini_month=10, season_ini_day=15)
+        self.assertEqual(w, [0, 1056, 9816])
+
+    def test_no_season_start(self):
+        w = self.windows(date_ini="2018-12-15 00:00",
+                         date_end="2019-03-10 23:00")
+        self.assertEqual(w, [0])
+
+    def test_three_hours(self):
+        w = self.windows(date_ini="2018-09-01 00:00",
+                         date_end="2020-08-30 21:00", dt=10800)
+        self.assertEqual(w, [0, 2920])
+
+
+class TestChecks(unittest.TestCase):
+    def test_forcing_period(self):
+        del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
+        ifn.check_forcing_period(25, del_t)
+        with self.assertRaisesRegex(Exception, "24 timesteps in the files"):
+            ifn.check_forcing_period(24, del_t)
+
+    def test_point_of_the_example(self):
+        self.assertEqual(tuple(ifn.nc_idx()), (0, 2))
+
+    def test_point_out_of_the_grid(self):
+        with config(aws_lat=0, aws_lon=0):
+            with self.assertRaisesRegex(Exception, "out of the forcing grid"):
+                ifn.nc_idx()
+
+    def test_default_configuration(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no warnings either
+            ifn.pre_cheks()
+
+    def test_observations_out_of_the_period(self):
+        with config(date_ini="2019-09-01 00:00"):
+            with self.assertRaisesRegex(Exception, "dates_obs out of"):
+                ifn.pre_cheks()
+
+    def test_smrt_without_coupling(self):
+        with config(run_smrt=True, numerical_model="dIm"):
+            with self.assertRaisesRegex(Exception, "run_smrt is available"):
+                ifn.pre_cheks()
+
+
+class TestPerturbations(unittest.TestCase):
+    def messages(self, variables, strategies):
+        with config(vars_to_perturbate=variables,
+                    perturbation_strategy=strategies):
+            return met.check_perturbation_strategies()
+
+    def test_default(self):
+        self.assertEqual(
+            self.messages(["Ta", "Prec"],
+                          ["logitnormal_adi", "logitnormal_mult"]), []
+        )
+
+    def test_strategies_of_constants(self):
+        self.assertEqual(
+            self.messages(
+                ["Ta", "Prec", "SW", "LW", "RH", "Ua", "Ps"],
+                ["normal", "logitnormal_mult", "lognormal", "normal",
+                 "normal", "lognormal", "normal"],
+            ),
+            [],
+        )
+
+    def test_factor_around_zero(self):
+        msg = self.messages(["SW"], ["logitnormal_mult"])
+        self.assertEqual(len(msg), 1)
+        self.assertIn("SW is multiplied by a factor", msg[0])
+
+    def test_multiplied_temperature(self):
+        msg = self.messages(["Ta"], ["lognormal"])
+        self.assertIn("additive expected", msg[0])
+
+    def test_random_numbers_untouched(self):
+        np.random.seed(1)
+        expected = np.random.rand()
+        np.random.seed(1)
+        self.messages(["Prec"], ["lognormal"])
+        self.assertEqual(np.random.rand(), expected)
+
+
+class TestModels(unittest.TestCase):
+    def test_import_model(self):
+        for name, module in models.MODEL_MODULES.items():
+            with config(numerical_model=name):
+                self.assertEqual(models.import_model().__name__, module)
+
+    def test_unknown_model(self):
+        with config(numerical_model="XYZ"):
+            with self.assertRaisesRegex(Exception, "Model not implemented"):
+                models.import_model()
+
+    def test_smrt_coupling(self):
+        with config(numerical_model="snow17"):
+            self.assertIsNone(models.import_smrt())
+
+    def test_snow_layers_for_smrt(self):
+        import modules.FSM2SMRT as fsmrt
+
+        for dz in ([0.2], [0.1, 0.2, 0.4], [0.05, 0.1, 0.2, 0.4, 0.8]):
+            with config(Dzsnow=dz):
+                cols = fsmrt.layer_columns()
+            n = len(dz)
+            self.assertEqual(len(cols), 5 * n + 2 * fsmrt.N_SOIL)
+            self.assertEqual(cols[0], "Rgrn1")
+            self.assertEqual(cols[-1], "Sliq{}".format(n))
+
+
+class TestResults(unittest.TestCase):
+    def test_tables(self):
+        del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
+        da = res.init_result(del_t, DA=True)
+        self.assertEqual(list(da.columns), ["Date"])
+        stats = res.init_result(del_t)
+        self.assertEqual(sorted(stats), ["mean", "std"])
+        self.assertEqual(
+            list(stats["mean"].columns),
+            ["Date"] + list(res.model.model_columns),
+        )
+        with config(write_stat_full=True):
+            self.assertEqual(len(res.init_result(del_t)), 7)
+
+
+if __name__ == "__main__":
+    unittest.main()
