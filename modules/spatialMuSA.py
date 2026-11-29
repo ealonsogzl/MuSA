@@ -1170,9 +1170,11 @@ def create_ensemble_cell(
     step,
     gsc_count,
     sim_dic=None,
-    in_mem=cfg.spatial_in_mem,
+    in_mem=None,
 ):
 
+    if in_mem is None:  # read at call time, not when importing
+        in_mem = cfg.spatial_in_mem
     real_time_restart = cfg.real_time_restart
 
     main_forcing, time_dict, observations, errors = prepare_forcing(
@@ -1408,10 +1410,10 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
                 )
 
 
-def spatial_assim(
-    lat_idx, lon_idx, step, j, sim_dic=None, in_mem=cfg.spatial_in_mem
-):
+def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
+    if in_mem is None:  # read at call time, not when importing
+        in_mem = cfg.spatial_in_mem
     vars_to_perturbate = cfg.vars_to_perturbate
 
     # Open cell to assim

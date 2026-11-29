@@ -642,7 +642,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
     return obs_matrix, error_matrix
 
 
-def generate_dates(date_ini, date_end, timestep=cfg.dt):
+def generate_dates(date_ini, date_end, timestep=None):
     """
     Generate a list of dates starting from date_ini to date_end with a given
     timestep in seconds.
@@ -650,7 +650,7 @@ def generate_dates(date_ini, date_end, timestep=cfg.dt):
     Args:
         date_ini (datetime): Start date and time.
         date_end (datetime): End date and time.
-        timestep (int): Timestep in seconds.
+        timestep (int): Timestep in seconds (cfg.dt if None).
 
     Returns:
         numpy.ndarray: Array of datetime objects.
@@ -658,6 +658,8 @@ def generate_dates(date_ini, date_end, timestep=cfg.dt):
     Raises:
         Exception: If the final date in the array does not match date_end.
     """
+    if timestep is None:  # read at call time, not when importing
+        timestep = cfg.dt
     if not isinstance(timestep, (int, float)) or timestep <= 0:
         raise ValueError("timestep must be a positive number in seconds.")
 
