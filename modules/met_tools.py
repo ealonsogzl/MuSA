@@ -205,6 +205,61 @@ def gexpit(xt, bPmin, bPmax):
     return (bPmax - bPmin) * xs + bPmin
 
 
+# How each forcing variable is perturbed in a physically sensible way:
+# rates (non-negative) are multiplied, the rest are shifted
+PERTURBATION_KIND = {
+    "Prec": "multiplicative",
+    "SW": "multiplicative",
+    "Ua": "multiplicative",
+    "Ta": "additive",
+    "LW": "additive",
+    "RH": "additive",
+    "Ps": "additive",
+}
+
+
+def check_perturbation_strategies():
+    """
+    Warnings when perturbation_strategy does not fit the errors of
+    constants.py (they are designed for one strategy per variable), e.g. a
+    multiplicative factor around 0 or a temperature that is multiplied.
+    Without them the run goes on with a nonsense forcing.
+    """
+    rng = np.random.default_rng(0)  # own generator: the results do not change
+    messages = []
+    for var, strategy in zip(cfg.vars_to_perturbate, cfg.perturbation_strategy):
+        if var not in cnt.mean_errors or var not in cnt.sd_errors:
+            continue  # clear error later (perturb_parameters)
+        mult = strategy in ("lognormal", "logitnormal_mult")
+        used = "multiplicative" if mult else "additive"
+        kind = PERTURBATION_KIND.get(var)
+        if kind and kind != used:
+            messages.append(
+                "{} is perturbed with {} ({}), {} expected".format(
+                    var, strategy, used, kind
+                )
+            )
+            continue
+        if not mult:
+            continue
+        z = rng.normal(cnt.mean_errors[var], cnt.sd_errors[var], 10000)
+        if strategy == "lognormal":
+            factor = np.exp(z)
+        elif var in cnt.lower_bounds and var in cnt.upper_bounds:
+            factor = gexpit(z, cnt.lower_bounds[var], cnt.upper_bounds[var])
+        else:
+            continue
+        p5, p50, p95 = np.percentile(factor, [5, 50, 95])
+        if p5 <= 0 or not 1 / 3 <= p50 <= 3:
+            messages.append(
+                "{} is multiplied by a factor from {:.2g} to {:.2g} (median "
+                "{:.2g}, 5-95 %) with {} and the errors of constants.py".format(
+                    var, p5, p95, p50, strategy
+                )
+            )
+    return messages
+
+
 def create_noise(perturbation_strategy, n_steps, mean, std_dev, var):
 
     if perturbation_strategy == "normal":

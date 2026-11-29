@@ -145,6 +145,19 @@ def pre_cheks():
             "them and their observation files".format(len(outside), outside[0])
         )
 
+    # dIm and snow17 have no SMRT coupling: run_smrt was silently ignored
+    if cfg.run_smrt and import_smrt() is None:
+        raise Exception(
+            "run_smrt is available with FSM2, FSM2mem and SNOWPACK, not with "
+            + cfg.numerical_model
+        )
+
+    # Perturbations that do not fit constants.py (nonsense forcing)
+    import modules.met_tools as met
+
+    for message in met.check_perturbation_strategies():
+        warnings.warn(message)
+
 
 def last_line(filename):
     with open(filename, "r") as file:

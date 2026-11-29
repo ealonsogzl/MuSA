@@ -106,6 +106,9 @@ seed = None
 
 # perturbation_strategy from "normal", "lognormal",
 # "logitnormal_adi" or "logitnormal_mult"
+# The errors of constants.py fit: Ta "logitnormal_adi" (or "normal"),
+# Prec "logitnormal_mult", SW and Ua "lognormal", LW, RH and Ps "normal".
+# MuSA warns about other combinations that give a nonsense forcing.
 perturbation_strategy = ["logitnormal_adi", "logitnormal_mult"]
 
 # precipitation_phase from "Harder" or "temp_thld"
