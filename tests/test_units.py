@@ -215,6 +215,12 @@ class TestPool(unittest.TestCase):
             self.run_pool(helpers.cell_dies, [0, 1, 2], timeout=None)
         self.assertLess(time.time() - t0, 60)  # no hang
 
+    def test_error_says_the_cell(self):
+        with self.assertRaises(ValueError) as error:
+            self.run_pool(helpers.cell_fails, [0, 1, 2, 3], timeout=None)
+        notes = getattr(error.exception, "__notes__", [])
+        self.assertIn("MuSA cell: lat_idx = 2, lon_idx = 3", notes)
+
     def test_timeout(self):
         with self.assertRaisesRegex(Exception, "did not finish in timeout"):
             self.run_pool(helpers.cell_sleeps, [0, 5], timeout=1)

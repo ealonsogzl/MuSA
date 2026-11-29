@@ -426,6 +426,29 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
     return results
 
 
+class CellTask:
+    """
+    func of a cell (its first two arguments are lat_idx, lon_idx). An error
+    in a worker gets a note with the cell, shown in the traceback: with
+    thousands of cells there was no way to know which one failed.
+    """
+
+    def __init__(self, func):
+        self.func = func
+
+    def __call__(self, *args):
+        try:
+            return self.func(*args)
+        except Exception as error:
+            if hasattr(error, "add_note"):  # Python >= 3.11
+                error.add_note(
+                    "MuSA cell: lat_idx = {}, lon_idx = {}".format(
+                        args[0], args[1]
+                    )
+                )
+            raise
+
+
 def _stop_executor(executor):
     """Stop a ProcessPoolExecutor without waiting for its running tasks."""
     if hasattr(executor, "terminate_workers"):  # Python >= 3.14
@@ -448,6 +471,10 @@ def safe_pool(func, inputs, nprocess, in_mem=False):
     """
     # lists, not iterators (they are sliced below)
     inputs = [list(arg) for arg in inputs]
+
+    # the first two arguments are the cell (lat_idx, lon_idx): say which
+    # one failed
+    func = CellTask(func)
 
     cells_per_process = cfg.cells_per_process or 1
     timeout = cfg.timeout
