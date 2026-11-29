@@ -39,43 +39,16 @@ model_columns = [
     "LE",
 ]
 
+# Columns of out_stat.dat (FSM2_OUTPUT.F90), see model_read_output
+STAT_COLUMNS = list(model_columns)
 if cfg.run_smrt:
-    model_columns.extend(
-        [
-            "Rgrn1",
-            "Rgrn2",
-            "Rgrn3",
-            "Tsoil1",
-            "Tsoil2",
-            "Tsoil3",
-            "Tsoil4",
-            "Tsnow1",
-            "Tsnow2",
-            "Tsnow3",
-            "Vsmc1",
-            "Vsmc2",
-            "Vsmc3",
-            "Vsmc4",
-            "Dsnw1",
-            "Dsnw2",
-            "Dsnw3",
-            "Sice1",
-            "Sice2",
-            "Sice3",
-            "Sliq1",
-            "Sliq2",
-            "Sliq3",
-        ]
-    )
-
-    model_columns.extend(smrt.return_col_names())
+    STAT_COLUMNS.extend(smrt.layer_columns())  # per layer, for SMRT
+    model_columns = list(STAT_COLUMNS) + smrt.return_col_names()
 
 if cfg.DAsord:
     model_columns.extend(cfg.DAord_names)
 
 model_columns = tuple(model_columns)
-# TODO: create a smarter function that changes the compilation of FSM and
-# pd colum names dynamically to reduce/increase the model outputs.
 
 
 def model_copy(y_id, x_id):
@@ -542,58 +515,10 @@ def model_read_output(fsm_path, step, read_dump=True):
         Location of FSM outputs
 
     """
-    # HACK: column/index names and number of columns/index are hardcoded here
-    # Potential incompatibility in future versions of FSM.
-    #  engine="pyarrow", do not waork with spaces, come back to this.
     state_dir = os.path.join(fsm_path, "out_stat.dat")
 
-    if cfg.run_smrt:
-        dt = np.dtype(
-            [
-                ("snd", "float32"),
-                ("SWE", "float32"),
-                ("Tsrf", "float32"),
-                ("fSCA", "float32"),
-                ("alb", "float32"),
-                ("H", "float32"),
-                ("LE", "float32"),
-                ("Rgrn1", "float32"),
-                ("Rgrn2", "float32"),
-                ("Rgrn3", "float32"),
-                ("Tsoil1", "float32"),
-                ("Tsoil2", "float32"),
-                ("Tsoil3", "float32"),
-                ("Tsoil4", "float32"),
-                ("Tsnow1", "float32"),
-                ("Tsnow2", "float32"),
-                ("Tsnow3", "float32"),
-                ("Vsmc1", "float32"),
-                ("Vsmc2", "float32"),
-                ("Vsmc3", "float32"),
-                ("Vsmc4", "float32"),
-                ("Dsnw1", "float32"),
-                ("Dsnw2", "float32"),
-                ("Dsnw3", "float32"),
-                ("Sice1", "float32"),
-                ("Sice2", "float32"),
-                ("Sice3", "float32"),
-                ("Sliq1", "float32"),
-                ("Sliq2", "float32"),
-                ("Sliq3", "float32"),
-            ]
-        )
-    else:
-        dt = np.dtype(
-            [
-                ("snd", "float32"),
-                ("SWE", "float32"),
-                ("Tsrf", "float32"),
-                ("fSCA", "float32"),
-                ("alb", "float32"),
-                ("H", "float32"),
-                ("LE", "float32"),
-            ]
-        )
+    # one float32 per column and timestep (FSM2_OUTPUT.F90)
+    dt = np.dtype([(name, "float32") for name in STAT_COLUMNS])
 
     data = np.fromfile(state_dir, dtype=dt)
     state = pd.DataFrame(data)

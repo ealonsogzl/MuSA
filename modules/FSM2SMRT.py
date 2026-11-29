@@ -13,34 +13,56 @@ from smrt import make_snowpack
 import modules.smrt_utils as su
 
 
+# FSM2 soil layers: MuSA does not set Dzsoil, so FSM2 uses its default 4
+N_SOIL = 4
+
+
+def _columns(name, n):
+    return ["{}{}".format(name, i) for i in range(1, n + 1)]
+
+
+def layer_columns():
+    """
+    Per-layer outputs of FSM2 and FSM2mem for SMRT, in the order of
+    FSM2_OUTPUT.F90: len(Dzsnow) snow layers and N_SOIL soil layers.
+    """
+    nsnow = len(cfg.Dzsnow)
+    return (
+        _columns("Rgrn", nsnow)
+        + _columns("Tsoil", N_SOIL)
+        + _columns("Tsnow", nsnow)
+        + _columns("Vsmc", N_SOIL)
+        + _columns("Dsnw", nsnow)
+        + _columns("Sice", nsnow)
+        + _columns("Sliq", nsnow)
+    )
+
+
 def run_SMRT(rows, statedataframe, k):
 
     results_list = []
     sensor = su.get_sensor()
     names = su.column_names(sensor)  # also without observation rows
+    nsnow = len(cfg.Dzsnow)
 
     for row in rows:
 
         # Snowpack
-        Rgrn = statedataframe[["Rgrn1", "Rgrn2", "Rgrn3"]].values[
-            row
-        ]  # now layer grain radius
-        Dsnw = statedataframe[["Dsnw1", "Dsnw2", "Dsnw3"]].values[
-            row
-        ]  # snow thikness
-        lWE = statedataframe[["Sliq1", "Sliq2", "Sliq3"]].values[
-            row
-        ]  # liq water
-
-        sWE = statedataframe[["Sice1", "Sice2", "Sice3"]].values[row]  # ice
+        # layer grain radius
+        Rgrn = statedataframe[_columns("Rgrn", nsnow)].values[row]
+        # snow thickness
+        Dsnw = statedataframe[_columns("Dsnw", nsnow)].values[row]
+        # liquid water
+        lWE = statedataframe[_columns("Sliq", nsnow)].values[row]
+        # ice
+        sWE = statedataframe[_columns("Sice", nsnow)].values[row]
         SWE = lWE + sWE
 
         with warnings.catch_warnings():  # This warning is necesary
             warnings.simplefilter("ignore")
             rhosnw = SWE / Dsnw  # density
-        tsnow = statedataframe[["Tsnow1", "Tsnow2", "Tsnow3"]].values[
-            row
-        ]  # snot temperature
+        # snow temperature
+        tsnow = statedataframe[_columns("Tsnow", nsnow)].values[row]
 
         # Remove empty layers y any
         Rgrn = Rgrn[~np.isnan(rhosnw)]
@@ -51,15 +73,8 @@ def run_SMRT(rows, statedataframe, k):
         tsnow = tsnow[~np.isnan(rhosnw)]
         rhosnw = rhosnw[~np.isnan(rhosnw)]
 
-        # Soil
-        Tsoil = statedataframe[
-            ["Tsoil1", "Tsoil2", "Tsoil3", "Tsoil4"]
-        ].values[
-            row
-        ]  # soil temperature
-        Vsmc = statedataframe[["Vsmc1", "Vsmc2", "Vsmc3", "Vsmc4"]].values[
-            row
-        ]  # QUIARESTO DE LA SALIDA
+        # Soil temperature (the substrate takes the top layer)
+        Tsoil = statedataframe[_columns("Tsoil", N_SOIL)].values[row]
 
         # prepare inputs
         thickness = list(Dsnw)

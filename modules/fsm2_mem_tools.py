@@ -45,38 +45,11 @@ model_columns = [
 ]
 
 if cfg.run_smrt:
-    # Keep exactly the same per-layer columns as the Fortran FSM2 backend,
-    # because modules.FSM2SMRT.run_SMRT expects these names.
-    model_columns.extend(
-        [
-            "Rgrn1",
-            "Rgrn2",
-            "Rgrn3",
-            "Tsoil1",
-            "Tsoil2",
-            "Tsoil3",
-            "Tsoil4",
-            "Tsnow1",
-            "Tsnow2",
-            "Tsnow3",
-            "Vsmc1",
-            "Vsmc2",
-            "Vsmc3",
-            "Vsmc4",
-            "Dsnw1",
-            "Dsnw2",
-            "Dsnw3",
-            "Sice1",
-            "Sice2",
-            "Sice3",
-            "Sliq1",
-            "Sliq2",
-            "Sliq3",
-        ]
-    )
-
     import modules.FSM2SMRT as smrt
 
+    # The same per-layer columns as the Fortran FSM2 backend, see
+    # _state_dataframe
+    model_columns.extend(smrt.layer_columns())
     model_columns.extend(smrt.return_col_names())
 
 if cfg.DAsord:
@@ -541,33 +514,17 @@ def _state_dataframe(sim):
             )
 
         def capa(nombre, indice):
-            valores = perfiles[nombre][:, 0, :]
+            if nombre == "Tsoil":
+                valores = sim.Tsoil[:, 0, :]
+            else:
+                valores = perfiles[nombre][:, 0, :]
             if indice < valores.shape[1]:
                 return valores[:, indice]
             return np.full(nt, np.nan)
 
-        for i in range(3):
-            datos[f"Rgrn{i + 1}"] = capa("Rgrn", i)
-
-        for i in range(4):
-            if i < sim.Tsoil.shape[2]:
-                datos[f"Tsoil{i + 1}"] = sim.Tsoil[:, 0, i]
-            else:
-                datos[f"Tsoil{i + 1}"] = np.full(nt, np.nan)
-
-        for i in range(3):
-            datos[f"Tsnow{i + 1}"] = capa("Tsnow", i)
-
-        for i in range(4):
-            datos[f"Vsmc{i + 1}"] = capa("Vsmc", i)
-
-        for i in range(3):
-            datos[f"Dsnw{i + 1}"] = capa("Dsnw", i)
-
-        for i in range(3):
-            datos[f"Sice{i + 1}"] = capa("Sice", i)
-
-        for i in range(3):
-            datos[f"Sliq{i + 1}"] = capa("Sliq", i)
+        # the same columns and order as the Fortran output (FSM2SMRT)
+        for column in smrt.layer_columns():
+            name = column.rstrip("0123456789")
+            datos[column] = capa(name, int(column[len(name):]) - 1)
 
     return pd.DataFrame(datos)
