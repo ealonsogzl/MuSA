@@ -369,11 +369,11 @@ def chunker(seq, size):
     return [seq[i : i + size] for i in range(0, len(seq), size)]
 
 
-def pool_wrap(func, inputs, nprocess, timeout=None):
+def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
     """
-    Ejecuta `func` en paralelo con starmap.
-    `inputs` = lista de tuplas.
-    Devuelve la lista de resultados de func().
+    Run func in parallel with starmap.
+    inputs: list of tuples (the arguments of each call).
+    Returns the list of results of func.
     """
     # Cells per task as the default of starmap (4 tasks per process).
     # With multiprocessing each process gets them consecutive (the order
@@ -381,7 +381,7 @@ def pool_wrap(func, inputs, nprocess, timeout=None):
     # tasks get every n-th cell: one cell per pass, as before. Arguments
     # shared by all the cells (e.g. the ensembles with spatial_in_mem) are
     # sent once per task, not once per cell.
-    chunksize = max(1, -(-len(inputs) // (4 * nprocess)))
+    chunksize = max(1, -(-len(inputs) // (tasks_per_process * nprocess)))
     block = chunksize if cfg.parallelization == "multiprocessing" else 1
 
     if cfg.MPI:
@@ -422,14 +422,14 @@ def pool_wrap(func, inputs, nprocess, timeout=None):
 
 def safe_pool(func, inputs, nprocess, in_mem=False):
     """
-    Ejecuta func en paralelo por chunks.
-    Si in_mem=True → devuelve un diccionario con los resultados acumulados.
-    Si in_mem=False → no devuelve nada (comportamiento original).
+    Run func in parallel, in chunks of cells_per_process * nprocess cells.
+    in_mem=True: returns a dict with the results of all the chunks.
+    in_mem=False: returns None (the results are files).
 
-    inputs debe ser una lista de listas:
+    inputs is a list of lists, one per argument of func:
         inputs = [arg1_list, arg2_list, ...]
     """
-    # Normaliza inputs para evitar problemas con iteradores
+    # lists, not iterators (they are sliced below)
     inputs = [list(arg) for arg in inputs]
 
     cells_per_process = cfg.cells_per_process or 1
@@ -437,22 +437,24 @@ def safe_pool(func, inputs, nprocess, in_mem=False):
 
     ncellsmax = cells_per_process * nprocess
 
-    # chunk por cada argumento independiente
+    # chunks of every argument
     inputs_chunks = [chunker(arg, ncellsmax) for arg in inputs]
     nchunks = len(inputs_chunks[0])
 
-    # Diccionario acumulado en memoria si se solicita
     results_dict = {} if in_mem else None
+
+    # In memory, every task gets the ensembles of all the cells (one of the
+    # arguments): one task per process sends them nprocess times per chunk
+    # instead of 4 * nprocess. The results do not depend on the tasks.
+    tasks_per_process = 1 if in_mem else 4
 
     for chunk_id in range(nchunks):
 
-        # Extrae el chunk de cada argumento
+        # tuples of arguments for starmap
         chunk_args = [arg_chunks[chunk_id] for arg_chunks in inputs_chunks]
-
-        # Empaqueta en lista de tuplas para starmap
         chunk_input = list(zip(*chunk_args))
 
-        # Retry loop en caso de freeze
+        # Retry if the pool freezes.
         # timeout is for the whole chunk, not per cell: a chunk that times
         # out again and again is not frozen, it needs more time. Give up
         # then instead of restarting it forever
@@ -460,21 +462,23 @@ def safe_pool(func, inputs, nprocess, in_mem=False):
         attempt = 0
         while True:
             try:
-                # Ejecuta el pool y recoge resultados
                 results = pool_wrap(
-                    func, chunk_input, nprocess, timeout=timeout
+                    func,
+                    chunk_input,
+                    nprocess,
+                    timeout=timeout,
+                    tasks_per_process=tasks_per_process,
                 )
 
-                # Si hay que acumular resultados en memoria
                 if in_mem:
                     for r in results:
                         if isinstance(r, dict):
                             results_dict.update(r)
                         else:
-                            # si no es dict, generamos clave automáticamente
+                            # not a dict: key by position
                             results_dict[len(results_dict)] = r
 
-                break  # chunk completado → siguiente chunk
+                break  # chunk done, next one
 
             except TimeoutError:
                 attempt = attempt + 1
