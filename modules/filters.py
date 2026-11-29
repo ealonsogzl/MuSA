@@ -478,7 +478,21 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
             C0 = ct.cov_nearest(C0, method="clipped")
 
     Id = np.eye(Np)
-    # import pdb; pdb.set_trace()
+
+    # The likelihood only needs the predictions until the last observation of
+    # the window: the chain runs the model until then (the same predictions
+    # and chain, shorter runs). Not with add_dynamic_noise: it draws one
+    # random number per timestep, so the chain would change
+    obs_rows = np.reshape(
+        Ensemble.observations, (len(Ensemble.observations), -1)
+    )
+    obs_rows = np.flatnonzero(~np.isnan(obs_rows).all(axis=1))
+    n_run = len(Ensemble.forcing)
+    if obs_rows.size and not cfg.add_dynamic_noise:
+        n_run = obs_rows[-1] + 1
+    forcing_run = Ensemble.forcing.iloc[:n_run]
+    observations_run = Ensemble.observations[:n_run]
+    errors_run = Ensemble.errors[:n_run]
 
     accepted = 0
     for nsteps in range(chain_len):
@@ -490,7 +504,7 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
         # run the model
         # create forcing candidate
         forcing_mcmcstep, noise_mcmc = met.perturb_parameters(
-            Ensemble.forcing, noise=phip.T, update=True
+            forcing_run, noise=phip.T, update=True
         )
         phip = transform_space(phip.T, "to_normal").T
 
@@ -518,7 +532,7 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
 
         mcmc_step_simulations = get_predictions([state_tmp], cfg.var_to_assim)
         _, predicted_step, _ = tidy_obs_pred_rcov(
-            mcmc_step_simulations, Ensemble.observations, Ensemble.errors
+            mcmc_step_simulations, observations_run, errors_run
         )
 
         nll = negloglik(
