@@ -313,46 +313,6 @@ def model_remove(fsm_path):
     return None
 
 
-def get_var_state_position(var):
-    return model_columns.index(var)
-
-
-def init_result(del_t, DA=False, OL=False):
-    return _fsm_tools().init_result(del_t, DA=DA, OL=OL)
-
-
-def storeDA(
-    Result_df, step_results, observations_sbst, error_sbst, time_dict, step
-):
-    return _fsm_tools().storeDA(
-        Result_df,
-        step_results,
-        observations_sbst,
-        error_sbst,
-        time_dict,
-        step,
-    )
-
-
-def storeOL(OL_FSM, Ensemble, observations_sbst, time_dict, step):
-    return _fsm_tools().storeOL(
-        OL_FSM, Ensemble, observations_sbst, time_dict, step
-    )
-
-
-def store_sim(
-    sim_stat, Ensemble, time_dict, step, MCMC=False, save_prior=False
-):
-    return _fsm_tools().store_sim(
-        sim_stat,
-        Ensemble,
-        time_dict,
-        step,
-        MCMC=MCMC,
-        save_prior=save_prior,
-    )
-
-
 def forcing_table(lat_idx, lon_idx, step=0):
     return _fsm_tools().forcing_table(lat_idx, lon_idx, step)
 

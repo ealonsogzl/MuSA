@@ -45,6 +45,7 @@ from modules.internal_class import SnowEnsemble
 from modules.models import import_model
 
 model = import_model()
+import modules.results as res
 from statsmodels.stats.weightstats import DescrStatsW
 from fnmatch import fnmatchcase
 from modules.threading_utils import threadpool_limits_safe
@@ -1612,9 +1613,9 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
     }
 
     # create filenames
-    DA_Results = model.init_result(time_dict["del_t"], DA=True)  # DA parameter
-    OL_Sim = model.init_result(time_dict["del_t"], OL=True)  # OL simulation
-    poste_stat = model.init_result(time_dict["del_t"])
+    DA_Results = res.init_result(time_dict["del_t"], DA=True)  # DA parameter
+    OL_Sim = res.init_result(time_dict["del_t"], OL=True)  # OL simulation
+    poste_stat = res.init_result(time_dict["del_t"])
 
     # loop over DA steps
     for step in range(len(ini_DA_window)):
@@ -1675,7 +1676,7 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
             step_results[var_p + "_noise_mean"] = noise_tmp_avg
             step_results[var_p + "_noise_sd"] = noise_tmp_sd
 
-        model.storeDA(
+        res.storeDA(
             DA_Results,
             step_results,
             Ensemble.observations,
@@ -1684,11 +1685,11 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
             step,
         )
 
-        model.store_sim(poste_stat, Ensemble, time_dict, step)
+        res.store_sim(poste_stat, Ensemble, time_dict, step)
 
     # the whole OL is stored in the last Ensemble
     try:
-        model.storeOL(OL_Sim, Ensemble, Ensemble.observations, time_dict, step)
+        res.storeOL(OL_Sim, Ensemble, Ensemble.observations, time_dict, step)
     except NameError:
         pass
 

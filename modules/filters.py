@@ -17,6 +17,7 @@ import constants as cnt
 from modules.models import import_model
 
 model = import_model()
+import modules.results as res
 import modules.met_tools as met
 from sklearn.gaussian_process import GaussianProcessRegressor
 import sklearn.gaussian_process.kernels as krn
@@ -872,7 +873,7 @@ def get_predictions(list_state, var_to_assim):
     predicted = []
 
     for var in var_to_assim:
-        assim_idx = model.get_var_state_position(var)
+        assim_idx = res.get_var_state_position(var)
 
         predicted_tmp = [
             list_state[x].iloc[:, assim_idx].to_numpy()
@@ -945,7 +946,7 @@ def get_OL_vars(Ensemble, var_to_assim):
 
     for var in var_to_assim:
 
-        assim_idx = model.get_var_state_position(var)
+        assim_idx = res.get_var_state_position(var)
         OL_tmp = OL_state.iloc[:, assim_idx].to_numpy()
 
         OL.append(OL_tmp)

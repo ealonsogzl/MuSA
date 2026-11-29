@@ -19,6 +19,7 @@ from modules.threading_utils import threadpool_limits_safe
 from modules.models import import_model
 
 model = import_model()
+import modules.results as res
 
 
 def mean_daily(var_df_hourly):
@@ -120,12 +121,12 @@ def cell_assimilation(lat_idx, lon_idx):
 
     # Inicialice results dataframes
     # TODO: make function
-    DA_Results = model.init_result(time_dict["del_t"], DA=True)  # DA parameter
-    OL_Sim = model.init_result(time_dict["del_t"], OL=True)  # OL simulation
-    poste_stat = model.init_result(time_dict["del_t"])
-    prior_stat = model.init_result(time_dict["del_t"])
+    DA_Results = res.init_result(time_dict["del_t"], DA=True)  # DA parameter
+    OL_Sim = res.init_result(time_dict["del_t"], OL=True)  # OL simulation
+    poste_stat = res.init_result(time_dict["del_t"])
+    prior_stat = res.init_result(time_dict["del_t"])
     if cfg.da_algorithm in ["IES-MCMC", "IES-MCMC_AI"]:
-        mcmc_stat = model.init_result(time_dict["del_t"])
+        mcmc_stat = res.init_result(time_dict["del_t"])
 
     # initialice Ensemble class
     # open previous ensemble if reastart (not if reconstruct)
@@ -163,7 +164,7 @@ def cell_assimilation(lat_idx, lon_idx):
         Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
 
         # store prior ensemble
-        model.store_sim(prior_stat, Ensemble, time_dict, step, save_prior=True)
+        res.store_sim(prior_stat, Ensemble, time_dict, step, save_prior=True)
 
         if cfg.load_prev_run:
             # HACK: Simply, store the prior before any DA to reconstruct
@@ -181,7 +182,7 @@ def cell_assimilation(lat_idx, lon_idx):
             step_results = flt.implement_assimilation(Ensemble, step)
         # Store results in dataframesprior_mean
 
-        model.storeDA(
+        res.storeDA(
             DA_Results,
             step_results,
             observations_sbst,
@@ -190,10 +191,10 @@ def cell_assimilation(lat_idx, lon_idx):
             step,
         )
 
-        model.store_sim(poste_stat, Ensemble, time_dict, step)
+        res.store_sim(poste_stat, Ensemble, time_dict, step)
 
         if cfg.da_algorithm in ["IES-MCMC", "IES-MCMC_AI"]:
-            model.store_sim(
+            res.store_sim(
                 mcmc_stat, Ensemble, time_dict, step, MCMC=True
             )
 
@@ -222,7 +223,7 @@ def cell_assimilation(lat_idx, lon_idx):
             Ensemble.season_rejuvenation()
 
     # Store OL
-    model.storeOL(OL_Sim, Ensemble, observations_sbst, time_dict, step)
+    res.storeOL(OL_Sim, Ensemble, observations_sbst, time_dict, step)
 
     # Save some space
     if cfg.write_stat_daily:
