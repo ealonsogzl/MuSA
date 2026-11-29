@@ -69,7 +69,7 @@ def make_em_model(snowpack):
     "symsce_torquato21": symmetric SCE, valid and continuous at all
         densities, but differs from IBA. Work in progress.
     See Picard et al. 2022, doi:10.5194/tc-16-3861-2022"""
-    name = getattr(cfg, "SMRT_emmodel", "iba")
+    name = cfg.SMRT_emmodel
     if name not in ("iba", "iba_dense", "symsce_torquato21"):
         raise Exception(
             f"SMRT_emmodel = {name!r} not supported. "
@@ -91,7 +91,7 @@ def make_em_model(snowpack):
 def make_substrate(sensor, temperature):
     """Soil under the snow from cfg.SMRT_soil. The temperature (K) comes
     from each model. Passive: soil_wegmuller; Active: iem_fung92"""
-    soil = {**DEFAULT_SOIL, **getattr(cfg, "SMRT_soil", {})}
+    soil = {**DEFAULT_SOIL, **cfg.SMRT_soil}
     common = dict(
         temperature=temperature,
         moisture=soil["moisture"],

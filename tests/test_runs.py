@@ -7,7 +7,8 @@ compared with tests/reference_results.json:
 After a change that is meant to change the results, update the reference
 values (and check the change first):
 
-    MUSA_FULL_TESTS=1 MUSA_UPDATE_REFERENCE=1 python -m unittest tests.test_runs
+    MUSA_FULL_TESTS=1 MUSA_UPDATE_REFERENCE=1 \
+        python -m unittest tests.test_runs
 """
 
 import json
@@ -85,7 +86,8 @@ class TestRuns(unittest.TestCase):
 
     def check(self, name):
         values = CASES[name]
-        if values["numerical_model"] == "FSM2" and not shutil.which("gfortran"):
+        fortran = shutil.which("gfortran")
+        if values["numerical_model"] == "FSM2" and not fortran:
             self.skipTest("FSM2 needs gfortran")
         case = make_case(**values)
         try:

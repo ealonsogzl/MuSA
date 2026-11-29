@@ -161,22 +161,21 @@ def pre_cheks():
 
 def last_line(filename):
     with open(filename, "r") as file:
-        lineas = file.readlines()
-        if lineas:
-            return lineas[-1]
+        lines = file.readlines()
+        if lines:
+            return lines[-1]
         else:
             return None
 
 
 def return_step_j(logfile):
     try:
-        # Leer la última línea
-        ultima_linea = last_line(logfile)
+        # last line of the log
+        last = last_line(logfile)
 
-        # Si la última línea existe, extraer los valores de step y j
-        if ultima_linea:
-            # Usar una expresión regular para extraer los valores
-            match = re.search(r"step:\s*(\d+)\s*-\s*j:\s*(\d+)", ultima_linea)
+        # step and j of the last line, if any
+        if last:
+            match = re.search(r"step:\s*(\d+)\s*-\s*j:\s*(\d+)", last)
             if match:
                 step = int(match.group(1))
                 j = int(match.group(2))
@@ -257,9 +256,9 @@ def change_chunk_size_nccopy(input_file):
 
 def io_write(filename_or_obj, obj=None, codec="lz4", clevel=3, in_mem=False):
     """
-    Serializa y comprime un objeto con pickle+blosc.
-    Si in_mem=True, devuelve un buffer de bytes.
-    Si in_mem=False, escribe a un archivo.
+    Serialize and compress an object with pickle + blosc.
+    in_mem=True: returns the bytes.
+    in_mem=False: writes the file filename_or_obj.
     """
     pickled = pickle.dumps(
         filename_or_obj if in_mem else obj, protocol=pickle.HIGHEST_PROTOCOL
@@ -276,9 +275,9 @@ def io_write(filename_or_obj, obj=None, codec="lz4", clevel=3, in_mem=False):
 
 def io_read(source, in_mem=False):
     """
-    Lee un objeto serializado con io_write.
-    Si in_mem=True, 'source' debe ser un buffer de bytes.
-    Si in_mem=False, 'source' es el filename.
+    Read an object written by io_write.
+    in_mem=True: source are the bytes.
+    in_mem=False: source is the file name.
     """
     if in_mem:
         compressed = source
@@ -560,17 +559,17 @@ def obs_array(dates_obs, lat_idx, lon_idx):
     n_times = len(del_t)
     n_vars = len(obs_var_names)
 
-    # Matrices finales
+    # final matrices
     obs_matrix = np.full((n_times, n_vars), np.nan)
     error_matrix = np.full((n_times, n_vars), np.nan)
 
-    # Almacenamiento temporal
+    # values of every file
     obs_storage = {var: [] for var in obs_var_names}
 
     if r_cov == "dynamic_error":
         error_storage = {err_var: [] for err_var in cfg.obs_error_var_names}
 
-    # Leer cada fichero una sola vez
+    # every file is read once
     for ncfile in files:
 
         with nc.Dataset(ncfile) as ds:
@@ -588,7 +587,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
                     )
                 )
 
-            # Observaciones
+            # observations
             for var in obs_var_names:
 
                 values = ds.variables[var][:, lat_idx, lon_idx]
@@ -600,7 +599,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
 
                 obs_storage[var].append(np.asarray(values))
 
-            # Errores dinámicos
+            # dynamic errors
             if r_cov == "dynamic_error":
 
                 for err_var in cfg.obs_error_var_names:
@@ -614,7 +613,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
 
                     error_storage[err_var].append(np.asarray(values))
 
-    # Construcción de matrices finales
+    # final matrices
     for cont, obs_var in enumerate(obs_var_names):
 
         obs_values = np.concatenate(obs_storage[obs_var])
@@ -640,11 +639,11 @@ def obs_array(dates_obs, lat_idx, lon_idx):
 
         error_matrix[:, cont] = err_vector
 
-    # Eliminar dimensión extra si sólo existe una variable observada
+    # 1-D if there is one observed variable
     obs_matrix = np.squeeze(obs_matrix)
     error_matrix = np.squeeze(error_matrix)
 
-    # Evitar problemas numéricos cuando R = 0
+    # numerical problems when R = 0
     error_matrix = error_matrix + np.finfo(error_matrix.dtype).eps
 
     return obs_matrix, error_matrix

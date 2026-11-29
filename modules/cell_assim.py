@@ -119,8 +119,7 @@ def cell_assimilation(lat_idx, lon_idx):
             ifn.run_model_openloop(lat_idx, lon_idx, main_forcing, filename)
             return None
 
-    # Inicialice results dataframes
-    # TODO: make function
+    # empty results tables (modules/results.py)
     DA_Results = res.init_result(time_dict["del_t"], DA=True)  # DA parameter
     OL_Sim = res.init_result(time_dict["del_t"], OL=True)  # OL simulation
     poste_stat = res.init_result(time_dict["del_t"])

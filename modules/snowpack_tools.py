@@ -392,7 +392,7 @@ def model_forcing_wrt(forcing_df, wd_path, step=0):
     file_name = os.path.join(wd_path, "input", "justacell.smet")
     write_smet(temp_forz_def, file_name)
 
-    if step == 0:  # FSM no, pero snowpack siempre hay qeu dar init con
+    if step == 0:  # unlike FSM2, SNOWPACK always needs an initial state:
         write_empty_smet(
             Path(os.path.join(wd_path, "input", "justacell.sno")),
             firstdate.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -414,7 +414,7 @@ def write_smet(
     timezone: float = 0.0,
 ) -> None:
 
-    # Timestamps como strings solo una vez
+    # timestamps as strings only once
     timestamps = pd.to_datetime(
         {
             "year": df["year"],
@@ -424,7 +424,7 @@ def write_smet(
         }
     ).dt.strftime("%Y-%m-%dT%H:%M")
 
-    # NumPy es más rápido que iterar sobre filas pandas
+    # numpy is faster than iterating over pandas rows
     values = (
         df[["PSUM_PH", "SW", "LW", "Prec", "Ta", "RH", "Ua", "Ps"]]
         .fillna(-999)
@@ -626,7 +626,7 @@ def write_empty_smet(
     if isinstance(profile_date, dt.datetime):
         profile_date = profile_date.strftime("%Y-%m-%dT%H:%M:%S")
     else:
-        # Comprueba que el string tenga el formato esperado
+        # expected format of the string
         profile_date = dt.datetime.strptime(
             profile_date,
             "%Y-%m-%dT%H:%M:%S",
@@ -688,7 +688,7 @@ def write_nlst(wd_path, params=None, step=None):
         write_profile = False
 
     # SNOWPACK tstep (min); PSUM is re-accumulated over the same period (s)
-    calc_step = getattr(cfg, "snowpack_tstep", 15)
+    calc_step = cfg.snowpack_tstep
     psum_period = int(round(calc_step * 60))
     if psum_period <= 0 or cfg.dt % psum_period != 0:
         raise Exception(
@@ -790,7 +790,7 @@ def write_nlst(wd_path, params=None, step=None):
 
 def read_snowpack_profile(filename, variables, rename=None):
     """
-    Lee un perfil .pro de SNOWPACK y devuelve un DataFrame.
+    Read a SNOWPACK .pro profile into a DataFrame.
 
     Parameters
     ----------
@@ -819,7 +819,7 @@ def read_snowpack_profile(filename, variables, rename=None):
         rename = {}
 
     # ------------------------------------------------------------------
-    # Leer cabecera y construir mapa código -> descripción
+    # header: map code -> description
     # ------------------------------------------------------------------
     code_to_name = {}
 
@@ -852,7 +852,7 @@ def read_snowpack_profile(filename, variables, rename=None):
             code_to_name[code] = description
 
     # ------------------------------------------------------------------
-    # Resolver las variables pedidas
+    # the requested variables
     # ------------------------------------------------------------------
     variable_codes = []
 
@@ -888,7 +888,7 @@ def read_snowpack_profile(filename, variables, rename=None):
             code_to_output_name[code] = code
 
     # ------------------------------------------------------------------
-    # Leer datos
+    # data
     # ------------------------------------------------------------------
     rows = []
 
@@ -1139,10 +1139,10 @@ def model_read_output(wd_path, step, read_dump=True):
         df = drop_soil(df)
 
         D = df.filter(regex=r"^Dsnw_layer") / 100
-        # Espesor de cada capa
+        # thickness of each layer
         thick = D.diff(axis=1)
 
-        # La primera capa va desde el suelo (no snow layer at all if there
+        # the first layer starts at the ground (no snow layer at all if there
         # is no snow in the whole run, e.g. a summer window of PF/EnKF)
         if D.shape[1] > 0:
             thick.iloc[:, 0] = D.iloc[:, 0]
@@ -1190,7 +1190,7 @@ def model_read_output(wd_path, step, read_dump=True):
                 "0535": "Rgrnm",
             },
         )
-        # Convertir unodades
+        # units
 
         cols = df.filter(like="Dsnw_layer").columns
         df[cols] = df[cols] / 100
@@ -1211,7 +1211,7 @@ def model_read_output(wd_path, step, read_dump=True):
         state = pd.concat(
             [state.reset_index(drop=True), df.reset_index(drop=True)], axis=1
         )
-    # Hay que  quitar la fila de solape en las siguientes simulaciones
+    # after the first window, drop the overlapping first row
     if step > 0:
         state = state.iloc[1:]
     # add optional variables
@@ -1316,7 +1316,7 @@ def model_run(wd_path):
                 "-e",
                 end_date.strftime("%Y-%m-%dT%H:%M"),
             ],
-            cwd=wd_path,  # <-- directorio de trabajo
+            cwd=wd_path,  # working directory
             capture_output=True,
             text=True,
             check=True,

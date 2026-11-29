@@ -241,7 +241,8 @@ def check_perturbation_strategies():
     """
     rng = np.random.default_rng(0)  # own generator: the results do not change
     messages = []
-    for var, strategy in zip(cfg.vars_to_perturbate, cfg.perturbation_strategy):
+    pairs = zip(cfg.vars_to_perturbate, cfg.perturbation_strategy)
+    for var, strategy in pairs:
         if var not in cnt.mean_errors or var not in cnt.sd_errors:
             continue  # clear error later (perturb_parameters)
         mult = strategy in ("lognormal", "logitnormal_mult")
@@ -267,7 +268,7 @@ def check_perturbation_strategies():
         if p5 <= 0 or not 1 / 3 <= p50 <= 3:
             messages.append(
                 "{} is multiplied by a factor from {:.2g} to {:.2g} (median "
-                "{:.2g}, 5-95 %) with {} and the errors of constants.py".format(
+                "{:.2g}, 5-95 %) with {} and constants.py".format(
                     var, p5, p95, p50, strategy
                 )
             )

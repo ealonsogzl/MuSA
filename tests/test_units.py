@@ -29,7 +29,8 @@ def dates(ini, end):
 
 class TestDates(unittest.TestCase):
     def test_hourly(self):
-        self.assertEqual(len(dates("2019-01-01 00:00", "2019-01-02 00:00")), 25)
+        del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
+        self.assertEqual(len(del_t), 25)
 
     def test_dt_read_when_called(self):
         with config(dt=10800):

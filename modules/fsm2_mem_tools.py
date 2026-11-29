@@ -86,7 +86,8 @@ def _nsmax():
 
 
 def _nsoil():
-    return int(getattr(cfg, "FSM2_NSOIL", 4))
+    # FSM2 default (MuSA does not set Dzsoil), as FSM2SMRT.N_SOIL
+    return 4
 
 
 def _ncnpy():
@@ -99,17 +100,17 @@ def _opciones_compilacion():
         "dt": float(cfg.dt),
         # FSM2's namelist defaults used by MuSA (nlst_base does not override
         # lat, noon, zT, zU or trans).
-        "lat": float(getattr(cfg, "FSM2_LAT", 0.0)),
-        "noon": float(getattr(cfg, "FSM2_NOON", 12.0)),
-        "zT": float(getattr(cfg, "FSM2_ZT", 2.0)),
-        "zU": float(getattr(cfg, "FSM2_ZU", 10.0)),
-        "trans": float(getattr(cfg, "FSM2_TRANS", 0.0)),
+        "lat": 0.0,
+        "noon": 12.0,
+        "zT": 2.0,
+        "zU": 10.0,
+        "trans": 0.0,
         # Grid
         "nsmax": _nsmax(),
         "dzsnow": [float(x) for x in cfg.Dzsnow],
         "nsoil": _nsoil(),
-        "fvg1": float(getattr(cfg, "FSM2_FVG1", 0.5)),
-        "zsub": float(getattr(cfg, "FSM2_ZSUB", 1.5)),
+        "fvg1": 0.5,
+        "zsub": 1.5,
         # Compile-time options.  ZOFFST and SWPART are fixed in MuSA's
         # compil_base.sh; ENSMBL is undefined there, hence 0.
         "albedo": int(cfg.ALBEDO),
@@ -123,13 +124,11 @@ def _opciones_compilacion():
         "hydrol": int(cfg.HYDROL),
         "sgrain": int(cfg.SGRAIN),
         "snfrac": int(cfg.SNFRAC),
-        "swpart": int(getattr(cfg, "FSM2_SWPART", 0)),
-        "zoffst": int(getattr(cfg, "FSM2_ZOFFST", 1)),
-        "ensmbl": int(getattr(cfg, "FSM2_ENSMBL", 0)),
-        "nhyd": int(getattr(cfg, "FSM2_NHYD", 10)),
+        "swpart": 0,
+        "zoffst": 1,
+        "ensmbl": 0,
+        "nhyd": 10,
     }
-    if hasattr(cfg, "FSM2_DZSOIL"):
-        opciones["dzsoil"] = [float(x) for x in cfg.FSM2_DZSOIL]
     return opciones
 
 
@@ -214,7 +213,7 @@ def model_copy(y_id, x_id):
 def model_compile():
     """Compile the Numba core once per process, without a full simulation."""
     segundos = compilar_numba(_configuracion_base())
-    print(f"FSM2mem: núcleo Numba compilado en {segundos:.2f} s")
+    print(f"FSM2mem: Numba core compiled in {segundos:.2f} s")
     return None
 
 
@@ -412,7 +411,7 @@ def _capas(tipo, configuracion=None):
 def _dump_dataframe(final):
     """Create an out_dump-like DataFrame from the final FSM2 conditions."""
     if final is None:
-        raise RuntimeError("No hay condiciones finales para generar el dump")
+        raise RuntimeError("No final conditions to create the dump")
 
     filas = []
     for nombre, tipo in _DUMP_ROWS:
@@ -420,12 +419,12 @@ def _dump_dataframe(final):
         filas.append(valores.astype(np.float64, copy=False))
 
     ancho = max(len(fila) for fila in filas)
-    datos = np.full((len(filas), ancho), np.nan, dtype=np.float64)
+    data = np.full((len(filas), ancho), np.nan, dtype=np.float64)
     for i, fila in enumerate(filas):
-        datos[i, : len(fila)] = fila
+        data[i, : len(fila)] = fila
 
     return pd.DataFrame(
-        datos,
+        data,
         index=[nombre for nombre, _ in _DUMP_ROWS],
         columns=range(ancho),
     )
@@ -446,12 +445,12 @@ def _condiciones_from_dump(dump, configuracion):
     if dump is None:
         return None
     if len(dump.index) < len(_DUMP_ROWS):
-        raise ValueError("El dump de FSM2mem no tiene las 14 filas esperadas")
+        raise ValueError("The FSM2mem dump does not have the 14 expected rows")
 
     # The first row is albs, with one value per point.
     albs = _values_from_dump_row(dump.iloc[0, :].to_numpy())
     if albs.size == 0:
-        raise ValueError("El dump de FSM2mem no contiene albs")
+        raise ValueError("The FSM2mem dump has no albs")
     npuntos = albs.size
 
     valores = {}
@@ -461,8 +460,8 @@ def _condiciones_from_dump(dump, configuracion):
         esperado = npuntos * capas
         if fila.size != esperado:
             raise ValueError(
-                f"La fila {nombre} del dump tiene {fila.size} valores; "
-                f"se esperaban {esperado} ({npuntos} puntos × {capas} capas)"
+                f"Row {nombre} of the dump has {fila.size} values, "
+                f"{esperado} expected ({npuntos} points x {capas} layers)"
             )
 
         if tipo == "scalar":
@@ -472,7 +471,7 @@ def _condiciones_from_dump(dump, configuracion):
 
     nsnow = valores["Nsnow"]
     if not np.all(nsnow == np.round(nsnow)):
-        raise ValueError("La fila Nsnow del dump contiene valores no enteros")
+        raise ValueError("Row Nsnow of the dump has non-integer values")
     valores["Nsnow"] = nsnow.astype(np.int64)
 
     return Condiciones(**valores)
@@ -491,10 +490,10 @@ def write_dump(dump, fsm_path):
 def _state_dataframe(sim):
     if sim.snd.shape[1] != 1:
         raise ValueError(
-            "El backend FSM2mem de MuSA espera un único punto por celda"
+            "The FSM2mem backend of MuSA expects one point per cell"
         )
 
-    datos = {
+    data = {
         "snd": sim.snd[:, 0],
         "SWE": sim.snw[:, 0],
         "Tsrf": sim.Tsrf[:, 0],
@@ -506,25 +505,25 @@ def _state_dataframe(sim):
 
     if cfg.run_smrt:
         nt = sim.snd.shape[0]
-        perfiles = getattr(sim, "perfiles", None)
-        if perfiles is None:
+        profiles = getattr(sim, "perfiles", None)
+        if profiles is None:
             raise RuntimeError(
-                "FSM2mem no generó los perfiles de estado necesarios para "
-                "SMRT. Revisa Configuracion.guardar_estado."
+                "FSM2mem did not write the state profiles that SMRT needs "
+                "(Configuracion.guardar_estado)"
             )
 
-        def capa(nombre, indice):
-            if nombre == "Tsoil":
-                valores = sim.Tsoil[:, 0, :]
+        def layer(name, index):
+            if name == "Tsoil":
+                values = sim.Tsoil[:, 0, :]
             else:
-                valores = perfiles[nombre][:, 0, :]
-            if indice < valores.shape[1]:
-                return valores[:, indice]
+                values = profiles[name][:, 0, :]
+            if index < values.shape[1]:
+                return values[:, index]
             return np.full(nt, np.nan)
 
         # the same columns and order as the Fortran output (FSM2SMRT)
         for column in smrt.layer_columns():
             name = column.rstrip("0123456789")
-            datos[column] = capa(name, int(column[len(name):]) - 1)
+            data[column] = layer(name, int(column[len(name):]) - 1)
 
-    return pd.DataFrame(datos)
+    return pd.DataFrame(data)

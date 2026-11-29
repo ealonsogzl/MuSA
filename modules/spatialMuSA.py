@@ -838,10 +838,9 @@ def get_idrow_from_cor(lat_idx, lon_idx):
     lats = np.arange(n_lats)
     lons = np.arange(n_lons)
 
-    # Genera todas las combinaciones posibles usando np.meshgrid
+    # every (lat, lon) pair
     mesh_lats, mesh_lons = np.meshgrid(lats, lons, indexing="ij")
 
-    # Combina las matrices resultantes en una única matriz de coordenadas
     grid = np.column_stack((mesh_lats.flatten(), mesh_lons.flatten()))
 
     if mask:  # If mask exists, return string if masked
@@ -904,10 +903,9 @@ def create_neigb(lat_idx, lon_idx, step, j, sim_dic=None):
     lats = np.arange(n_lats)
     lons = np.arange(n_lons)
 
-    # Genera todas las combinaciones posibles usando np.meshgrid
+    # every (lat, lon) pair
     mesh_lats, mesh_lons = np.meshgrid(lats, lons, indexing="ij")
 
-    # Combina las matrices resultantes en una única matriz de coordenadas
     grid = np.column_stack((mesh_lats.flatten(), mesh_lons.flatten()))
 
     if mask:  # If mask exists, return string if masked
@@ -1628,7 +1626,7 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         except FileNotFoundError:
             continue
 
-        # Rm de ensemble file
+        # remove the ensemble file
         if os.path.isfile(fname):
             os.remove(fname)
         if cfg.spatial_in_mem:
