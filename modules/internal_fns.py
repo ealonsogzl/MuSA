@@ -7,7 +7,8 @@ assimilation functions.
 Author: Esteban Alonso González - alonsoe@ipe.csic.es
 """
 
-from multiprocessing import TimeoutError
+from concurrent.futures import ProcessPoolExecutor, TimeoutError
+from concurrent.futures.process import BrokenProcessPool
 import glob
 import os
 import sys
@@ -394,29 +395,45 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
             # its workers
             return list(pool.starmap(func, inputs, chunksize=chunksize))
 
-    else:
-        with mp.Pool(
-            processes=nprocess,
-            initializer=set_forcing_block,
-            initargs=(block,),
-        ) as pool:
-            async_result = pool.starmap_async(
-                func, inputs, chunksize=chunksize
+    # ProcessPoolExecutor instead of multiprocessing.Pool: if a worker dies
+    # (e.g. killed when out of memory, or a crash in compiled code) the Pool
+    # waits forever, the executor raises BrokenProcessPool
+    executor = ProcessPoolExecutor(
+        # Windows supports at most 61 workers
+        max_workers=min(nprocess, 61) if os.name == "nt" else nprocess,
+        mp_context=mp.get_context(),  # spawn, see main.py
+        initializer=set_forcing_block,
+        initargs=(block,),
+    )
+    try:
+        # timeout: for the whole chunk, from now
+        results = list(
+            executor.map(
+                func, *zip(*inputs), timeout=timeout, chunksize=chunksize
             )
-            try:
-                return async_result.get(timeout=timeout)
+        )
+    except BrokenProcessPool as error:
+        _stop_executor(executor)
+        raise Exception(
+            "A worker process of the pool died (e.g. out of memory or a "
+            "crash of the model); see the messages above"
+        ) from error
+    except BaseException:  # errors in func, timeout, Ctrl+C
+        _stop_executor(executor)
+        raise
+    executor.shutdown(wait=True)
+    return results
 
-            except TimeoutError:
-                pool.terminate()
-                pool.join()
-                gc.collect()
-                raise
 
-            except Exception:
-                pool.terminate()
-                pool.join()
-                gc.collect()
-                raise
+def _stop_executor(executor):
+    """Stop a ProcessPoolExecutor without waiting for its running tasks."""
+    if hasattr(executor, "terminate_workers"):  # Python >= 3.14
+        executor.terminate_workers()
+    else:
+        for process in list(executor._processes.values()):
+            process.terminate()
+        executor.shutdown(wait=True, cancel_futures=True)
+    gc.collect()
 
 
 def safe_pool(func, inputs, nprocess, in_mem=False):

@@ -99,6 +99,30 @@ def run_case(case, timeout=1800):
     return 0, log
 
 
+# Functions of cells for the pool tests (importable by the workers)
+def cell_product(lat_idx, lon_idx):
+    return lat_idx * lon_idx
+
+
+def cell_dies(lat_idx, lon_idx):
+    if lat_idx == 1:
+        os._exit(1)  # the worker dies abruptly, as when out of memory
+    return lat_idx
+
+
+def cell_sleeps(lat_idx, lon_idx):
+    import time
+
+    time.sleep(lat_idx)
+    return lat_idx
+
+
+def cell_fails(lat_idx, lon_idx):
+    if lat_idx == 2:
+        raise ValueError("bad cell")
+    return lat_idx
+
+
 def load_results(case):
     """Results of every cell with assimilation: {file name: dict of tables}."""
     import blosc

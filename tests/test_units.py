@@ -6,11 +6,13 @@ Run from the repository folder:
 """
 
 import datetime as dt
+import time
 import unittest
 import warnings
 
 import numpy as np
 
+import tests.helpers as helpers
 from tests.helpers import config
 
 import modules.internal_fns as ifn  # noqa: E402
@@ -188,6 +190,34 @@ class TestModels(unittest.TestCase):
             self.assertEqual(len(cols), 5 * n + 2 * fsmrt.N_SOIL)
             self.assertEqual(cols[0], "Rgrn1")
             self.assertEqual(cols[-1], "Sliq{}".format(n))
+
+
+class TestPool(unittest.TestCase):
+    """Parallel runs of cells (internal_fns.safe_pool / pool_wrap)."""
+
+    def run_pool(self, func, lats, **values):
+        with config(MPI=False, parallelization="multiprocessing",
+                    cells_per_process=2, **values):
+            return ifn.safe_pool(
+                func, [lats, [3] * len(lats)], 2, in_mem=False
+            )
+
+    def test_results_in_order(self):
+        with config(MPI=False, parallelization="multiprocessing"):
+            out = ifn.pool_wrap(
+                helpers.cell_product, [(i, 3) for i in range(7)], 2
+            )
+        self.assertEqual(out, [3 * i for i in range(7)])
+
+    def test_worker_dies(self):
+        t0 = time.time()
+        with self.assertRaisesRegex(Exception, "worker process .* died"):
+            self.run_pool(helpers.cell_dies, [0, 1, 2], timeout=None)
+        self.assertLess(time.time() - t0, 60)  # no hang
+
+    def test_timeout(self):
+        with self.assertRaisesRegex(Exception, "did not finish in timeout"):
+            self.run_pool(helpers.cell_sleeps, [0, 5], timeout=1)
 
 
 class TestResults(unittest.TestCase):
