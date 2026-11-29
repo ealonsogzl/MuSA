@@ -74,6 +74,19 @@ class TestWindows(unittest.TestCase):
                          date_end="2019-03-10 23:00")
         self.assertEqual(w, [0])
 
+    def test_daw_without_observations(self):
+        """With da_DAW, a window without observations joins the next one."""
+        with config(da_algorithm="PBS", da_DAW=720, load_prev_run=False,
+                    date_ini="2018-09-01 00:00",
+                    date_end="2020-08-30 23:00"):
+            del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
+            observations = np.full(len(del_t), np.nan)
+            observations[[100, 5000]] = 1.0
+            steps = ifn.simulation_steps(
+                observations, del_t[[100, 5000]]
+            )["Assimilation_steps"]
+        self.assertEqual(list(steps), [0, 719, 5039, len(del_t)])
+
     def test_three_hours(self):
         w = self.windows(date_ini="2018-09-01 00:00",
                          date_end="2020-08-30 21:00", dt=10800)

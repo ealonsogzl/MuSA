@@ -1041,14 +1041,16 @@ def simulation_steps(observations, dates_obs):
             cfg.da_DAW,
         )[:-1]
 
+        # Keep only the ends of windows with observations: a window without
+        # them joins the next one (window = [previous end, end))
         has_observations = np.array(
             [
-                np.any((obs_idx > step - cfg.da_DAW) & (obs_idx <= step))
+                np.any((obs_idx >= step - cfg.da_DAW) & (obs_idx < step))
                 for step in assimilation_steps
             ]
         )
 
-        assimilation_steps[has_observations]
+        assimilation_steps = assimilation_steps[has_observations]
     else:
 
         if da_algorithm in [
