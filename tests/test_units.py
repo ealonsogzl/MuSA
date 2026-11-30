@@ -120,6 +120,20 @@ class TestChecks(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "dates_obs out of"):
                 ifn.pre_cheks()
 
+    def test_daw_spatial(self):
+        with config(da_DAW=720, implementation="Spatial_propagation",
+                    da_algorithm="IES"):
+            with self.assertRaisesRegex(Exception, "da_DAW is not available"):
+                ifn.pre_cheks()
+
+    def test_rain_fraction_float32(self):
+        """temp_thld: no NaN with float32 forcing above ~300.75 K."""
+        ta = np.array([260.0, 273.689, 301.0, 320.0], dtype=np.float32)
+        rain, snow = met.pp_temp_thld_log(ta, np.ones(4, dtype=np.float32))
+        self.assertFalse(np.isnan(rain).any() or np.isnan(snow).any())
+        np.testing.assert_allclose(rain + snow, 1.0, rtol=1e-6)
+        self.assertAlmostEqual(float(rain[1]), 0.5, places=5)
+
     def test_smrt_without_coupling(self):
         with config(run_smrt=True, numerical_model="dIm"):
             with self.assertRaisesRegex(Exception, "run_smrt is available"):

@@ -161,8 +161,10 @@ def pp_temp_thld_log(ta2, precc):
     thres_prec = 273.689  # Threshold where 50% falls as rain/snow
     # Parameter influencing the temperature range with mixed precipitation
 
-    Tp = (ta2 - thres_prec) / m_prec
-    p_multi = np.exp(Tp) / (1 + np.exp(Tp))
+    Tp = (np.asarray(ta2, dtype=np.float64) - thres_prec) / m_prec
+    # expit(Tp) = exp(Tp) / (1 + exp(Tp)) without overflow: with the float32
+    # forcing, exp(Tp) was inf above ~300.75 K and the phases were NaN
+    p_multi = expit(Tp)
 
     liquid_prec = p_multi * precc
     solid_prec = precc - liquid_prec
