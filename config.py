@@ -124,6 +124,8 @@ save_ensemble = False
 # implementation from "point_scale", "distributed" or "Spatial_propagation"
 # For a pure open-loop simulation use implementation = "distributed" (or
 # "point_scale") together with da_algorithm = "deterministic_OL".
+# Spatial_propagation works with ES, IES (one window per season) and EnKF,
+# IEnKF (one window per date of dates_obs, shared by all the cells).
 implementation = "point_scale"
 
 # if implementation = "Spatial_propagation" : specify which observation

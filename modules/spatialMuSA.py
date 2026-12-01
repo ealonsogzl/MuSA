@@ -774,7 +774,7 @@ def create_corelated_nc(prior_id):
 
 def generate_prior_maps_onenode(ini_DA_window):
 
-    for id_win in range(len(ini_DA_window)):
+    for id_win in range(n_prior_maps(ini_DA_window)):
         create_corelated_nc(id_win)
 
 
@@ -782,7 +782,7 @@ def generate_prior_maps(GSC_filenames, ini_DA_window):
 
     # spatial_propagation_storage_path = cfg.spatial_propagation_storage_path
 
-    for id_win in range(len(ini_DA_window)):
+    for id_win in range(n_prior_maps(ini_DA_window)):
 
         create_corelated_nc(id_win)
 
@@ -810,11 +810,35 @@ def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr):
 
 
 def domain_steps():
-    """First timestep of each DA window (the same as for the smoothers)."""
+    """
+    First timestep of each DA window, shared by all the cells: the seasons
+    (ES, IES) or one window per date of dates_obs (EnKF, IEnKF). The same
+    windows as ifn.simulation_steps gives to every cell.
+    """
     date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
     date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
+    n_steps = len(ifn.generate_dates(date_ini, date_end))
+    dates_obs = np.asarray(
+        [d for d in ifn.get_dates_obs() if date_ini <= d <= date_end]
+    )
 
-    return ifn.season_window_starts(ifn.generate_dates(date_ini, date_end))
+    # the windows do not depend on the observations of a cell here
+    steps = ifn.simulation_steps(np.full(n_steps, np.nan), dates_obs)
+    return steps["Assimilation_steps"][:-1]
+
+
+def new_prior_each_window():
+    """
+    ES/IES draw new prior parameters (maps) in every season; EnKF/IEnKF
+    only in the first window, and then go on with the posterior of the
+    previous window.
+    """
+    return cfg.da_algorithm in ("ES", "IES")
+
+
+def n_prior_maps(ini_DA_window):
+    """Number of prior maps (N_GSC.nc) for the DA windows."""
+    return len(ini_DA_window) if new_prior_each_window() else 1
 
 
 def prepare_forcing(lat_idx, lon_idx, step):
@@ -1242,7 +1266,7 @@ def create_ensemble_cell(
 
     # Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
 
-    if time_dict["Assimilation_steps"][step] in ini_DA_window:
+    if step == 0 or new_prior_each_window():
         GSC_filename = str(gsc_count) + "_GSC.nc"
 
         Ensemble.create(
@@ -1254,8 +1278,8 @@ def create_ensemble_cell(
             GSC_filename=GSC_filename,
         )
 
-    else:  # for filters
-        raise Exception("Filters not implemented yet in spatial propagation")
+    else:  # EnKF/IEnKF: posterior parameters and states of the last window
+        Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
 
     # Save space. Not possible. If save space and no local or neig obs, the
     # output would be broken

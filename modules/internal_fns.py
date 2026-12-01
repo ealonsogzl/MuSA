@@ -43,12 +43,12 @@ def pre_cheks():
     """
     if (
         cfg.implementation == "Spatial_propagation"
-        and cfg.da_algorithm == "ES"
+        and cfg.da_algorithm in ("ES", "EnKF")
         and cfg.max_iterations != 1
     ):
         raise Exception(
             "Spatial_propagation runs max_iterations iterations: set "
-            "max_iterations = 1 for ES (or use IES)"
+            "max_iterations = 1 for ES and EnKF (or use IES and IEnKF)"
         )
 
     if cfg.implementation == "Spatial_propagation" and (
@@ -89,10 +89,18 @@ def pre_cheks():
         raise Exception("write_stat_daily and restart_run cannot be activated \
                 simultaneously. To be implemented.")
     if (
-        cfg.da_algorithm not in ["ES", "IES"]
+        cfg.da_algorithm not in ["ES", "IES", "EnKF", "IEnKF"]
         and cfg.implementation == "Spatial_propagation"
     ):
-        raise Exception("Spatial_propagation needs ES/IES methods")
+        raise Exception("Spatial_propagation needs ES/IES or EnKF/IEnKF")
+
+    if cfg.implementation == "Spatial_propagation":
+        empty = len(get_dates_obs()) - len(domain_obs_dates())
+        if empty:
+            warnings.warn(
+                "{} dates of dates_obs without observations in the domain "
+                "are ignored (they do not cut the DA windows)".format(empty)
+            )
 
     # The windows of Spatial_propagation are the seasons (domain_steps)
     if cfg.da_DAW is not None and cfg.implementation == "Spatial_propagation":
@@ -714,6 +722,58 @@ def obs_array(dates_obs, lat_idx, lon_idx):
     return obs_matrix, error_matrix
 
 
+_DOMAIN_OBS = {}
+
+
+def domain_obs_dates():
+    """
+    Dates of dates_obs with some observation (any of obs_var_names) in an
+    active cell of the mask. Spatial_propagation cuts the DA windows, shared
+    by all the cells, only at these dates. The files are read once per
+    process.
+    """
+    key = (cfg.nc_obs_path, cfg.nc_maks_path, tuple(cfg.obs_var_names))
+
+    if key not in _DOMAIN_OBS:
+
+        active = None
+        if cfg.nc_maks_path:
+            with nc.Dataset(cfg.nc_maks_path) as ds:
+                mask = np.ma.filled(
+                    ds.variables["mask"][:].astype(float), np.nan
+                )
+            active = ~np.isnan(mask)
+
+        has_data = []
+        files = sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc")))
+        try:
+            for ncfile in files:
+                with nc.Dataset(ncfile) as ds:
+                    file_data = None
+                    for var in cfg.obs_var_names:
+                        values = np.ma.filled(
+                            ds.variables[var][:].astype(float), np.nan
+                        )  # (time, lat, lon)
+                        finite = np.isfinite(values)
+                        if active is not None:
+                            finite = finite & active
+                        finite = finite.reshape(len(finite), -1).any(axis=1)
+                        file_data = (
+                            finite if file_data is None else file_data | finite
+                        )
+                    has_data.extend(file_data)
+        except (KeyError, ValueError):
+            has_data = []
+
+        dates_obs = get_dates_obs()
+        if len(has_data) == len(dates_obs):
+            _DOMAIN_OBS[key] = {d for d, h in zip(dates_obs, has_data) if h}
+        else:  # obs_array explains the problem
+            _DOMAIN_OBS[key] = set(dates_obs)
+
+    return _DOMAIN_OBS[key]
+
+
 def generate_dates(date_ini, date_end, timestep=None):
     """
     Generate a list of dates starting from date_ini to date_end with a given
@@ -1148,6 +1208,17 @@ def simulation_steps(observations, dates_obs):
         check = ~np.all(np.isnan(obs_values), axis=1)
         obs_idx = obs_idx[check]
 
+    # Spatial_propagation: all the cells share the windows (domain_steps), so
+    # they come from the dates of dates_obs with data in some cell of the
+    # domain, not only from the observations of this cell
+    if cfg.implementation == "Spatial_propagation":
+        with_data = domain_obs_dates()
+        window_obs_idx = np.searchsorted(
+            del_t, [d for d in dates_obs if d in with_data]
+        ).astype(int)
+    else:
+        window_obs_idx = obs_idx
+
     if cfg.load_prev_run:
         assimilation_steps = 0
 
@@ -1162,7 +1233,10 @@ def simulation_steps(observations, dates_obs):
         # them joins the next one (window = [previous end, end))
         has_observations = np.array(
             [
-                np.any((obs_idx >= step - cfg.da_DAW) & (obs_idx < step))
+                np.any(
+                    (window_obs_idx >= step - cfg.da_DAW)
+                    & (window_obs_idx < step)
+                )
                 for step in assimilation_steps
             ]
         )
@@ -1182,8 +1256,9 @@ def simulation_steps(observations, dates_obs):
         ]:
             assimilation_steps = season_window_starts(del_t)
         elif da_algorithm in ["PF", "EnKF", "IEnKF"]:
-            # HACK: I add one to easy the subset of the forcing
-            assimilation_steps = obs_idx + 1
+            # one window per observation, ending at it (+1: the subset of the
+            # forcing includes the observation)
+            assimilation_steps = window_obs_idx + 1
         elif da_algorithm == "deterministic_OL":
             assimilation_steps = 0
         else:

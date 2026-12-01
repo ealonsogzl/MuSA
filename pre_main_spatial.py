@@ -35,14 +35,16 @@ def main():
         HPC_task_number = int(sys.argv[1])
         HPC_task_id = int(sys.argv[2])-1
 
-        if HPC_task_number > len(ini_DA_window):
-            print('There are {DAW} DAWs and {tasks} tasks were requested,'
+        # one prior map per DA window (ES/IES) or only one (EnKF/IEnKF)
+        n_maps = spM.n_prior_maps(ini_DA_window)
+        if HPC_task_number > n_maps:
+            print('There are {n} prior maps and {tasks} tasks were requested,'
                   ' It is recommended to reduce the number of jobs'
-                  ' in the array'.format(DAW=str(len(ini_DA_window)),
+                  ' in the array'.format(n=str(n_maps),
                                          tasks=str(HPC_task_number)
                                          ))
 
-        ids = np.arange(0, len(ini_DA_window))
+        ids = np.arange(0, n_maps)
         ids = ids % HPC_task_number == HPC_task_id
 
         for id_win in np.flatnonzero(ids):

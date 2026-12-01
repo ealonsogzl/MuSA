@@ -6,10 +6,15 @@ Run from the repository folder:
 """
 
 import datetime as dt
+import glob
+import os
+import shutil
+import tempfile
 import time
 import unittest
 import warnings
 
+import netCDF4 as nc
 import numpy as np
 
 import tests.helpers as helpers
@@ -95,6 +100,59 @@ class TestWindows(unittest.TestCase):
         self.assertEqual(w, [0, 2920])
 
 
+class TestSpatialWindows(unittest.TestCase):
+    """Spatial_propagation: the DA windows are shared by all the cells."""
+
+    def setUp(self):
+        self.del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
+        self.dates_obs = ifn.get_dates_obs()
+        self.dry = np.full(len(self.del_t), np.nan)  # cell without data
+
+    def test_filter_windows(self):
+        with config(implementation="Spatial_propagation", da_DAW=None,
+                    da_algorithm="EnKF", load_prev_run=False):
+            starts = list(spM.domain_steps())
+            cell = ifn.simulation_steps(self.dry, self.dates_obs)
+            self.assertEqual(list(cell["Assimilation_steps"][:-1]), starts)
+            # 1 + one per date with data (2019-05-09 has no data)
+            self.assertEqual(len(starts), len(self.dates_obs))
+            self.assertEqual(spM.n_prior_maps(starts), 1)
+        with config(implementation="distributed", da_DAW=None,
+                    da_algorithm="EnKF", load_prev_run=False):
+            # point_scale/distributed: only the observations of the cell
+            cell = ifn.simulation_steps(self.dry, self.dates_obs)
+            self.assertEqual(
+                list(cell["Assimilation_steps"]), [0, len(self.del_t)]
+            )
+
+    def test_smoother_maps(self):
+        with config(implementation="Spatial_propagation", da_DAW=None,
+                    da_algorithm="IES", load_prev_run=False):
+            starts = spM.domain_steps()
+            self.assertEqual(spM.n_prior_maps(starts), len(starts))
+
+    def test_empty_date(self):
+        """A date of dates_obs without data in the domain cuts no window."""
+        obs = tempfile.mkdtemp(prefix="musa_obs_")
+        try:
+            for f in glob.glob(os.path.join(helpers.cfg.nc_obs_path, "*.nc")):
+                shutil.copy(f, obs)
+            empty = os.path.join(obs, "obs_20190115_1m.nc")
+            shutil.copy(os.path.join(obs, "obs_20190221_1m.nc"), empty)
+            with nc.Dataset(empty, "a") as ds:
+                ds.variables["HS"][:] = np.nan
+            dates_obs = sorted(helpers.cfg.dates_obs + ["2019-01-15 12:00"])
+            with config(implementation="Spatial_propagation", da_DAW=None,
+                        da_algorithm="EnKF", load_prev_run=False):
+                starts = list(spM.domain_steps())
+                with_data = ifn.domain_obs_dates()
+                with config(nc_obs_path=obs, dates_obs=dates_obs):
+                    self.assertEqual(ifn.domain_obs_dates(), with_data)
+                    self.assertEqual(list(spM.domain_steps()), starts)
+        finally:
+            shutil.rmtree(obs)
+
+
 class TestChecks(unittest.TestCase):
     def test_forcing_period(self):
         del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
@@ -120,11 +178,6 @@ class TestChecks(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "dates_obs out of"):
                 ifn.pre_cheks()
 
-    def test_daw_spatial(self):
-        with config(da_DAW=720, implementation="Spatial_propagation",
-                    da_algorithm="IES"):
-            with self.assertRaisesRegex(Exception, "da_DAW is not available"):
-                ifn.pre_cheks()
 
     def test_rain_fraction_float32(self):
         """temp_thld: no NaN with float32 forcing above ~300.75 K."""
@@ -133,6 +186,12 @@ class TestChecks(unittest.TestCase):
         self.assertFalse(np.isnan(rain).any() or np.isnan(snow).any())
         np.testing.assert_allclose(rain + snow, 1.0, rtol=1e-6)
         self.assertAlmostEqual(float(rain[1]), 0.5, places=5)
+
+    def test_daw_spatial(self):
+        with config(da_DAW=720, implementation="Spatial_propagation",
+                    da_algorithm="IES"):
+            with self.assertRaisesRegex(Exception, "da_DAW is not available"):
+                ifn.pre_cheks()
 
     def test_smrt_without_coupling(self):
         with config(run_smrt=True, numerical_model="dIm"):
