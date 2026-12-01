@@ -101,11 +101,12 @@ MuSA runs natively on GNU/Linux, macOS and Windows. MuSA relies on python3 with 
 conda env create --file=MuSAenv.yml
 ```
 
-The environment includes everything MuSA needs, including `mpi4py` for MPI runs and [SMRT](https://github.com/smrt-model/smrt) (`run_smrt = True`). To use [helpers/plot_example.py](helpers/plot_example.py) also install matplotlib:
+The default environment installs the core dependencies and `mpi4py` for MPI runs. It does not include [SMRT](https://github.com/smrt-model/smrt) or matplotlib. To add them, change the last line of [MuSAenv.yml](MuSAenv.yml) and re-create the environment: 
 
-```
-conda install --name MuSA -c conda-forge matplotlib-base
-```
+- `- -e .`: default, no SMRT or matplotlib
+- `- -e .[smrt]`: includes SMRT (also set `run_smrt = True` in `config.py`)
+- `- -e .[plot]`: includes matplotlib, needed for [helpers/plot_example.py](helpers/plot_example.py)
+- `- -e .[all]`: include all optional dependencies
 
 Then for running MuSA simply, on every platform:
 

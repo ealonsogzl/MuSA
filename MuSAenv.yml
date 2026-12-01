@@ -3,34 +3,19 @@
 #   conda env create --file MuSAenv.yml
 #   conda activate MuSA
 #
-# Optional extra (not needed to run MuSA):
-#   helpers/plot_example.py -> conda install -c conda-forge matplotlib-base
 name: MuSA
 channels:
   - conda-forge
 dependencies:
   - python=3.12
-  - numpy
-  - pandas
-  - scipy
-  - scikit-learn
-  - statsmodels
-  - numba
-  - netcdf4
-  - python-blosc
-  - threadpoolctl
-  # Sparse Cholesky for Spatial_propagation with sparse covariance matrices
-  - scikit-sparse
-  # OpenBLAS on every platform: threadpoolctl may fail with MKL on Windows
-  - libblas=*=*openblas
-  # Fortran compiler used to build FSM2
-  - gfortran
-  # MPI parallelization (MPI = True)
-  - mpi4py>=3.1  # MPIPoolExecutor(initializer=...)
-  # Dependencies of SMRT (run_smrt = True), which is installed with pip below
-  - xarray
-  - joblib
+  - scikit-sparse           # Sparse Cholesky for Spatial_propagation with sparse covariance matrices
+  - libblas=*=*openblas     # OpenBLAS on every platform: threadpoolctl may fail with MKL on Windows
+  - gfortran                # Fortran compiler used to build FSM2
+  - mpi4py>=3.1             # MPI parallelization (MPI = True), MPIPoolExecutor(initializer=...)
   - pip
   - pip:
-      - pandas-downcast
-      - smrt
+      # Install MuSA and its dependencies from pyproject.toml (per default without SMRT and plotting dependencies)
+      # to install MuSA with SMRT dependencies: change to e .[smrt]
+      # to install MuSA with plotting dependencies: change to e .[plot]
+      # to install MuSA with both SMRT and plotting dependencies: change to e .[all]
+      - -e .
