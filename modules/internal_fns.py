@@ -102,13 +102,6 @@ def pre_cheks():
                 "are ignored (they do not cut the DA windows)".format(empty)
             )
 
-    # The windows of Spatial_propagation are the seasons (domain_steps)
-    if cfg.da_DAW is not None and cfg.implementation == "Spatial_propagation":
-        raise Exception(
-            "da_DAW is not available with Spatial_propagation (its DA "
-            "windows are the seasons): set da_DAW = None"
-        )
-
     if cfg.spatial_in_mem and cfg.parallelization == "HPC.array":
         raise Exception("spatial_in_mem not compatible with HPC.array")
 

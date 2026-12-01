@@ -125,6 +125,16 @@ class TestSpatialWindows(unittest.TestCase):
                 list(cell["Assimilation_steps"]), [0, len(self.del_t)]
             )
 
+    def test_daw_windows(self):
+        with config(implementation="Spatial_propagation", da_DAW=720,
+                    da_algorithm="IES", load_prev_run=False):
+            starts = list(spM.domain_steps())
+            self.assertEqual(spM.n_prior_maps(starts), 1)
+        obs = np.searchsorted(self.del_t, self.dates_obs)
+        for a, b in zip(starts[:-1], starts[1:]):
+            self.assertTrue(np.any((obs >= a) & (obs < b)))
+        self.assertLess(len(starts), len(self.del_t) // 720)
+
     def test_smoother_maps(self):
         with config(implementation="Spatial_propagation", da_DAW=None,
                     da_algorithm="IES", load_prev_run=False):
@@ -186,12 +196,6 @@ class TestChecks(unittest.TestCase):
         self.assertFalse(np.isnan(rain).any() or np.isnan(snow).any())
         np.testing.assert_allclose(rain + snow, 1.0, rtol=1e-6)
         self.assertAlmostEqual(float(rain[1]), 0.5, places=5)
-
-    def test_daw_spatial(self):
-        with config(da_DAW=720, implementation="Spatial_propagation",
-                    da_algorithm="IES"):
-            with self.assertRaisesRegex(Exception, "da_DAW is not available"):
-                ifn.pre_cheks()
 
     def test_smrt_without_coupling(self):
         with config(run_smrt=True, numerical_model="dIm"):
