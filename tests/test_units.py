@@ -139,6 +139,26 @@ class TestChecks(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "run_smrt is available"):
                 ifn.pre_cheks()
 
+    def test_smrt_daily_hour_only_deterministic(self):
+        with config(SMRT_daily_hour=18, da_algorithm="PBS"):
+            with self.assertRaisesRegex(Exception, "only available with"):
+                ifn.pre_cheks()
+
+    def test_smrt_daily_hour_range(self):
+        with config(SMRT_daily_hour=24, da_algorithm="deterministic_OL"):
+            with self.assertRaisesRegex(Exception, "0 to 23"):
+                ifn.pre_cheks()
+
+    def test_smrt_daily_rows(self):
+        del_t = ifn.generate_dates(dt.datetime(2019, 1, 1),
+                                   dt.datetime(2019, 1, 3, 23), 3600)
+        with config(SMRT_daily_hour=18, da_algorithm="deterministic_OL"):
+            self.assertEqual(ifn.smrt_daily_rows(del_t), [18, 42, 66])
+        with config(SMRT_daily_hour=18, da_algorithm="PBS"):
+            self.assertEqual(ifn.smrt_daily_rows(del_t), [])
+        with config(SMRT_daily_hour=None, da_algorithm="deterministic_OL"):
+            self.assertEqual(ifn.smrt_daily_rows(del_t), [])
+
 
 class TestPerturbations(unittest.TestCase):
     def messages(self, variables, strategies):

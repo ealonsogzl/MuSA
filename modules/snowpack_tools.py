@@ -1184,19 +1184,22 @@ def model_read_output(wd_path, step, read_dump=True):
                 "0535": "Rgrnm",
             },
         )
-        # units
+        # units, all columns at once: assigning each variable splitted
+        # the DataFrame in one block per column (PerformanceWarning).
+        # variable: (factor, offset); SI: value * factor + offset
+        # !! Has to be modified if reading more variables from .pro files
+        units = {
+            "Dsnw": (1 / 100, 0.0),  # cm -> m
+            "rhosnw": (1.0, 0.0),  # kg m-3
+            "Tsnow": (1.0, 273.15),  # C -> K
+            "lWE": (1 / 100, 0.0),  # % -> fraction
+            "Rgrnm": (1 / 2000, 0.0),  # grain size (mm) -> radius (m)
+        }
 
-        cols = df.filter(like="Dsnw_layer").columns
-        df[cols] = df[cols] / 100
-
-        cols = df.filter(like="Tsnow_layer").columns
-        df[cols] = df[cols] + 273.15
-
-        cols = df.filter(like="Rgrnm_layer").columns
-        df[cols] = (df[cols] / 2) / 1000
-
-        cols = df.filter(like="lWE_layer").columns
-        df[cols] = df[cols] / 100
+        var = df.columns.str.replace(r"_layer\d+$", "", regex=True)
+        factor = np.array([units[v][0] for v in var])
+        offset = np.array([units[v][1] for v in var])
+        df = df * factor + offset
 
         # temperature of the top soil element (K), for the SMRT substrate
         df["Tsoil1"] = df[f"Tsnow_layer{len(SOIL_DZ)}"]

@@ -160,6 +160,19 @@ def pre_cheks():
             + cfg.numerical_model
         )
 
+    smrt_hour = getattr(cfg, "SMRT_daily_hour", None)
+    if smrt_hour is not None:
+        if cfg.da_algorithm != "deterministic_OL":
+            raise Exception(
+                "SMRT_daily_hour is only available with deterministic_OL"
+            )
+        if isinstance(smrt_hour, bool) or smrt_hour not in range(24):
+            raise Exception(
+                "SMRT_daily_hour must be an hour of the day, 0 to 23, or None"
+            )
+        if not cfg.run_smrt:
+            warnings.warn("SMRT_daily_hour is ignored with run_smrt=False")
+
     # Perturbations that do not fit constants.py (nonsense forcing)
     import modules.met_tools as met
 
@@ -1187,6 +1200,18 @@ def simulation_steps(observations, dates_obs):
         "Assimilation_steps": assimilation_steps,
     }
 
+def smrt_daily_rows(del_t):
+    """
+    Rows of del_t at which SMRT runs in a deterministic_OL run:
+    every day at cfg.SMRT_daily_hour, none otherwise
+    """
+    hour = getattr(cfg, "SMRT_daily_hour", None)
+    if hour is None or cfg.da_algorithm != "deterministic_OL":
+        return []
+    return[
+        i for i, d in enumerate(del_t) if d.hour == hour and d.minute == 0
+    ]
+
 
 def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
 
@@ -1206,10 +1231,6 @@ def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
         state = model.model_read_output(temp_dest, 0, read_dump=False)
     else:
         raise Exception("Numerical model not implemented")
-    if cfg.run_smrt:  # Tb columns, NaN without observations
-        smrt = import_smrt()
-        state = smrt.run_SMRT([], state, real_forcing["k"].values[0])
-    state.columns = list(model.model_columns)
 
     del_t = generate_dates(
         dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M"),
@@ -1219,6 +1240,12 @@ def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
         raise Exception(
             "Open-loop model output length does not match the forcing period"
         )
+    if cfg.run_smrt:
+        smrt = import_smrt()
+        state = smrt.run_SMRT(
+            smrt_daily_rows(del_t), state, real_forcing["k"].values[0]
+        )
+    state.columns = list(model.model_columns)
     state.insert(0, "Date", [x.strftime("%d/%m/%Y-%H:%M") for x in del_t])
 
     io_write(filename, state)

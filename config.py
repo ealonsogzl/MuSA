@@ -369,6 +369,7 @@ SNOW_EROSION = True  # wind erosion of the snow surface : True, False
 # -----------------------------------
 
 run_smrt = False
+SMRT_daily_hour = None   # 0-23, only with da_algorithm = "deterministic_OL"
 
 # Any smrt.sensor_list sensor, passive or active (one per run). Each value 
 # can be a single value or a list.
