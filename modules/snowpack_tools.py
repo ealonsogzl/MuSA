@@ -617,6 +617,14 @@ def write_empty_smet(
         - String con formato 'YYYY-MM-DDTHH:MM:SS'
     """
 
+    # With METAMORPHISM_MODEL = NIED, SNOWPACK writes the dsm column in its
+    # restart (.sno) files, but reads it only with READ_DSM=TRUE. The initial
+    # .sno needs that column too
+    if cfg.METAMORPHISM_MODEL == "NIED":
+        dsm_field, dsm_value = " dsm", " 0"
+    else:
+        dsm_field, dsm_value = "", ""
+
     if isinstance(profile_date, dt.datetime):
         profile_date = profile_date.strftime("%Y-%m-%dT%H:%M:%S")
     else:
@@ -640,7 +648,7 @@ def write_empty_smet(
     soil = "".join(
         f"{profile_date} {dz:.3f} {SOIL_T0:.3f} 0.0000 {f_w:.4f} {f_v:.4f} "
         f"{f_s:.4f} {rho_s:.1f} {k_s:.4f} {c_s:.2f} "
-        "10000 0.00 0.0 0.0 0 0.0 1 0 0\n"
+        "10000 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
         for dz in SOIL_DZ[::-1]
     )
 
@@ -667,7 +675,7 @@ CanopyDirectThroughfall = 1.00
 WindScalingFactor = 1.00
 ErosionLevel     = 0
 TimeCountDeltaHS = 0.000000
-fields           = timestamp Layer_Thick  T  Vol_Frac_I  Vol_Frac_W  Vol_Frac_V  Vol_Frac_S Rho_S Conduc_S HeatCapac_S  rg  rb  dd  sp  mk mass_hoar ne CDot metamo
+fields           = timestamp Layer_Thick  T  Vol_Frac_I  Vol_Frac_W  Vol_Frac_V  Vol_Frac_S Rho_S Conduc_S HeatCapac_S  rg  rb  dd  sp  mk mass_hoar ne CDot metamo {dsm_field}
 [DATA]
 """
 
@@ -680,6 +688,9 @@ def write_nlst(wd_path, params=None, step=None):
         write_profile = True
     else:
         write_profile = False
+
+    # NIED: read back the dsm column of the restart (.sno), otherwise the soil is wrong
+    read_dsm = "TRUE" if cfg.METAMORPHISM_MODEL == "NIED" else "FALSE"
 
     # SNOWPACK tstep (min); PSUM is re-accumulated over the same period (s)
     calc_step = cfg.snowpack_tstep
@@ -764,6 +775,7 @@ def write_nlst(wd_path, params=None, step=None):
     HN_DENSITY_PARAMETERIZATION = {cfg.HN_DENSITY_PARAMETERIZATION}
     VISCOSITY_MODEL = {cfg.VISCOSITY_MODEL}
     METAMORPHISM_MODEL = {cfg.METAMORPHISM_MODEL}
+    READ_DSM = {read_dsm}
     ALBEDO_PARAMETERIZATION = {cfg.ALBEDO_PARAMETERIZATION}
     WATERTRANSPORTMODEL_SNOW = {cfg.WATERTRANSPORTMODEL_SNOW}
     WATERTRANSPORTMODEL_SOIL = {cfg.WATERTRANSPORTMODEL_SOIL}
