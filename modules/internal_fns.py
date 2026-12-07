@@ -851,10 +851,25 @@ def _run_forcing_file(final_directory):
     return os.path.join(folder, "run_" + run_id, name)
 
 
+def _forcing_source():
+    """What the intermediate forcing was read from (restart_forcing)."""
+    return (
+        cfg.nc_forcing_path, cfg.date_ini, cfg.date_end, cfg.dt,
+        cfg.numerical_model,
+    )
+
+
 def read_intermediate_forcing(final_directory, step):
     """Forcing of the cell already read, or None (see above)."""
     if cfg.restart_forcing and os.path.exists(final_directory):
-        return io_read(final_directory)
+        forcing_df = io_read(final_directory)
+        # a file of a run with another period, forcing or model is not used
+        if forcing_df.attrs.get("musa_source") == _forcing_source():
+            return forcing_df
+        warnings.warn(
+            "restart_forcing: intermediate forcing of another forcing, "
+            "period or model (or an older MuSA); reading the forcing files"
+        )
     run_file = _run_forcing_file(final_directory)
     if (
         cfg.implementation == "Spatial_propagation"
@@ -868,6 +883,7 @@ def read_intermediate_forcing(final_directory, step):
 
 def write_intermediate_forcing(final_directory, forcing_df):
     """save_int_forcing, and the copy of this run (Spatial_propagation)."""
+    forcing_df.attrs["musa_source"] = _forcing_source()
     if cfg.save_int_forcing:
         io_write(final_directory, forcing_df)
     run_file = _run_forcing_file(final_directory)

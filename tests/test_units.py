@@ -439,7 +439,8 @@ class TestForcingCopies(unittest.TestCase):
         folder = tempfile.mkdtemp()
         cell = os.path.join(folder, "1_1.pkl")
         stale = pd.DataFrame({"Ta": [1.0]})
-        ifn.io_write(cell, stale)  # left by a previous run
+        stale.attrs["musa_source"] = ifn._forcing_source()
+        ifn.io_write(cell, stale)  # left by a previous run, same forcing
         new = pd.DataFrame({"Ta": [2.0]})
         os.environ["MUSA_RUN_ID"] = "test"
         try:
@@ -456,6 +457,14 @@ class TestForcingCopies(unittest.TestCase):
                     self.assertEqual(
                         ifn.read_intermediate_forcing(cell, 1)["Ta"][0], 1.0
                     )
+                # a file of another period is not reused
+                with config(restart_forcing=True,
+                            date_ini="2000-01-01 00:00"):
+                    with self.assertWarns(UserWarning):
+                        self.assertEqual(
+                            ifn.read_intermediate_forcing(cell, 1)["Ta"][0],
+                            2.0,
+                        )
                 ifn.remove_run_forcing()
                 self.assertFalse(
                     os.path.exists(os.path.join(folder, "run_test"))
