@@ -142,25 +142,36 @@ class TestSpatialWindows(unittest.TestCase):
             self.assertEqual(spM.n_prior_maps(starts), len(starts))
 
     def test_empty_date(self):
-        """A date of dates_obs without data in the domain cuts no window."""
-        obs = tempfile.mkdtemp(prefix="musa_obs_")
+        """
+        A date of dates_obs without data in the domain cuts no window (data
+        only in cells with mask 0 is not in the domain).
+        """
+        tmp = tempfile.mkdtemp(prefix="musa_obs_")
         try:
+            obs = os.path.join(tmp, "Obs")
+            os.makedirs(obs)
             for f in glob.glob(os.path.join(helpers.cfg.nc_obs_path, "*.nc")):
                 shutil.copy(f, obs)
             empty = os.path.join(obs, "obs_20190115_1m.nc")
             shutil.copy(os.path.join(obs, "obs_20190221_1m.nc"), empty)
             with nc.Dataset(empty, "a") as ds:
                 ds.variables["HS"][:] = np.nan
+                ds.variables["HS"][0, 0, 0] = 1.0
+            mask = os.path.join(tmp, "mask.nc")
+            shutil.copy(helpers.cfg.nc_maks_path, mask)
+            with nc.Dataset(mask, "a") as ds:
+                ds.variables["mask"][0, 0] = 0  # the masks are 0/1
             dates_obs = sorted(helpers.cfg.dates_obs + ["2019-01-15 12:00"])
             with config(implementation="Spatial_propagation", da_DAW=None,
                         da_algorithm="EnKF", load_prev_run=False):
                 starts = list(spM.domain_steps())
                 with_data = ifn.domain_obs_dates()
-                with config(nc_obs_path=obs, dates_obs=dates_obs):
+                with config(nc_obs_path=obs, nc_maks_path=mask,
+                            dates_obs=dates_obs):
                     self.assertEqual(ifn.domain_obs_dates(), with_data)
                     self.assertEqual(list(spM.domain_steps()), starts)
         finally:
-            shutil.rmtree(obs)
+            shutil.rmtree(tmp)
 
 
 class TestChecks(unittest.TestCase):

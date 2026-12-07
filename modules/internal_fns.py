@@ -735,7 +735,8 @@ def domain_obs_dates():
                 mask = np.ma.filled(
                     ds.variables["mask"][:].astype(float), np.nan
                 )
-            active = ~np.isnan(mask)
+            # active cells as in expand_grid (mask == 1): 0 is not active
+            active = mask == 1
 
         has_data = []
         files = sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc")))
