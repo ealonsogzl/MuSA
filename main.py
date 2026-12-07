@@ -177,7 +177,8 @@ def MuSA():
             # get timestep of GSC maps
             ini_DA_window = spM.domain_steps()
 
-            if cfg.restart_run and prev_step >= len(ini_DA_window):
+            # step = len(ini_DA_window): only collect_results was left
+            if cfg.restart_run and prev_step > len(ini_DA_window):
                 print("The simulation already finished, nothing to restart")
                 return None
 
@@ -236,10 +237,12 @@ def MuSA():
             if HPC_task_id != 0:
                 return None
             else:
+                # all the windows done: a restart_run only collects
+                logging.info(f"step: {len(ini_DA_window)} - j: 0")
                 inputs = [grid[:, 0], grid[:, 1]]
                 ifn.safe_pool(spM.collect_results, inputs, nprocess)
                 # Finished: a restart_run has nothing left to do
-                logging.info(f"step: {len(ini_DA_window)} - j: 0")
+                logging.info(f"step: {len(ini_DA_window) + 1} - j: 0")
 
         elif cfg.parallelization == "multiprocessing":
 
@@ -268,7 +271,8 @@ def MuSA():
             # get timestep of GSC maps
             ini_DA_window = spM.domain_steps()
 
-            if cfg.restart_run and prev_step >= len(ini_DA_window):
+            # step = len(ini_DA_window): only collect_results was left
+            if cfg.restart_run and prev_step > len(ini_DA_window):
                 print("The simulation already finished, nothing to restart")
                 return None
 
@@ -347,9 +351,11 @@ def MuSA():
 
             inputs = [grid[:, 0], grid[:, 1], [iteration_sims] * len(ids)]
 
+            # all the windows done: a restart_run only collects
+            logging.info(f"step: {len(ini_DA_window)} - j: 0")
             ifn.safe_pool(spM.collect_results, inputs, nprocess)
             # Finished: a restart_run has nothing left to do
-            logging.info(f"step: {len(ini_DA_window)} - j: 0")
+            logging.info(f"step: {len(ini_DA_window) + 1} - j: 0")
 
     else:
         raise Exception("Choose an available implementation")

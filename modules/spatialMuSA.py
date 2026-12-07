@@ -1606,6 +1606,13 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
     date_ini = cfg.date_ini
     date_end = cfg.date_end
 
+    filename = "cell_" + str(lat_idx) + "_" + str(lon_idx) + ".pkl.blp"
+    filename = os.path.join(cfg.output_path, filename)
+    # restart_run: cell already collected (its ensembles were removed)
+    if cfg.restart_run and os.path.isfile(filename):
+        return None
+    done_files = []  # ensembles to remove once the results are written
+
     # remove prior files
     #    rm_files = glob.glob(os.path.join(cfg.save_ensemble_path, "*pri*.blp"))
     #    for f in rm_files:
@@ -1666,9 +1673,9 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         except FileNotFoundError:
             continue
 
-        # remove the ensemble file
+        # remove the ensemble file (at the end)
         if os.path.isfile(fname):
-            os.remove(fname)
+            done_files.append(fname)
         if cfg.spatial_in_mem:
             list_of_simdic[step][fname] = None
 
@@ -1718,11 +1725,6 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         **{key + "_Post": poste_stat[key] for key in stat_name_list},
     }
 
-    filename = "cell_" + str(lat_idx) + "_" + str(lon_idx) + ".pkl.blp"
-    filename = os.path.join(cfg.output_path, filename)
-
-    ifn.io_write(filename, ifn.downcast_output(cell_data))
-
     # Save ensemble
     if cfg.save_ensemble:
         name_ensemble = (
@@ -1738,3 +1740,8 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         Ensemble.origin_state = pd.DataFrame()
         Ensemble.state_membres = [0 for i in range(Ensemble.members)]
         ifn.io_write(name_restart, Ensemble)
+
+    # The results last: with them the cell is done (restart_run)
+    ifn.io_write(filename, ifn.downcast_output(cell_data))
+    for f in done_files:
+        os.remove(f)
