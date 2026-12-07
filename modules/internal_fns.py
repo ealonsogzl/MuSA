@@ -989,7 +989,7 @@ def cache_forcing_arrays(
     date_end_parsed = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
     del_t = generate_dates(date_ini_parsed, date_end_parsed)
 
-    files = glob.glob(nc_forcing_path + "*.nc")
+    files = glob.glob(os.path.join(nc_forcing_path, "*.nc"))
     files.sort()
 
     # Preserve request order and drop duplicates.
@@ -1097,7 +1097,7 @@ def nc_array_forcing(
     date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
     del_t = generate_dates(date_ini, date_end)
 
-    files = glob.glob(nc_forcing_path + "*.nc")
+    files = glob.glob(os.path.join(nc_forcing_path, "*.nc"))
     files.sort()
 
     array_nc = []
@@ -1123,7 +1123,7 @@ def nc_idx():
     nc_forcing_path = cfg.nc_forcing_path
     forcing_dim_names = cfg.forcing_dim_names
 
-    files = glob.glob(nc_forcing_path + "*.nc")
+    files = glob.glob(os.path.join(nc_forcing_path, "*.nc"))
     files.sort()
 
     data = nc.Dataset(files[0])
@@ -1160,7 +1160,7 @@ def get_dims(return_ncdim=False):
     nc_forcing_path = cfg.nc_forcing_path
     forcing_dim_names = cfg.forcing_dim_names
 
-    example_file = glob.glob(nc_forcing_path + "*.nc")[0]
+    example_file = glob.glob(os.path.join(nc_forcing_path, "*.nc"))[0]
     example_file = nc.Dataset(example_file)
 
     lat_name_var = forcing_dim_names["lat_forz_var_name"]

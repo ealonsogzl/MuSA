@@ -275,6 +275,10 @@ class TestChecks(unittest.TestCase):
     def test_point_of_the_example(self):
         self.assertEqual(tuple(ifn.nc_idx()), (0, 2))
 
+    def test_forcing_path_without_slash(self):
+        with config(nc_forcing_path=ifn.cfg.nc_forcing_path.rstrip("/")):
+            self.assertEqual(tuple(ifn.nc_idx()), (0, 2))
+
     def test_point_out_of_the_grid(self):
         with config(aws_lat=0, aws_lon=0):
             with self.assertRaisesRegex(Exception, "out of the forcing grid"):
