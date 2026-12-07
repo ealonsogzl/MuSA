@@ -135,7 +135,18 @@ def pre_cheks():
             "for all of them)"
         )
 
-    missing = [v for v in cfg.var_to_assim if v not in model.model_columns]
+    # Otherwise every cell fails the update ("Cell not updated") and the run
+    # ends with the prior
+    if cfg.implementation == "Spatial_propagation" and (
+        isinstance(cfg.var_to_prop, str)
+        or any(v not in cfg.var_to_assim for v in cfg.var_to_prop)
+    ):
+        raise Exception(
+            "var_to_prop must be a list with variables of var_to_assim "
+            "({}), not {!r}".format(cfg.var_to_assim, cfg.var_to_prop)
+        )
+
+    missing =[v for v in cfg.var_to_assim if v not in model.model_columns]
     if missing:
         raise Exception(
             "{} not simulated by {}, var_to_assim from {}".format(

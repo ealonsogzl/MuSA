@@ -275,6 +275,14 @@ class TestChecks(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "dates_obs out of"):
                 ifn.pre_cheks()
 
+    def test_var_to_prop(self):
+        for var_to_prop in (["SWE"], "snd"):
+            with config(implementation="Spatial_propagation",
+                        da_algorithm="IES", var_to_assim=["snd"],
+                        var_to_prop=var_to_prop):
+                with self.assertRaisesRegex(Exception, "var_to_prop must"):
+                    ifn.pre_cheks()
+
     def test_observations_between_timesteps(self):
         dates_obs = list(ifn.cfg.dates_obs)
         dates_obs[0] = dates_obs[0][:-2] + "30"  # hh:30 with dt = 1 h
