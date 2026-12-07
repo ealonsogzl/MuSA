@@ -427,6 +427,21 @@ class TestResults(unittest.TestCase):
         with config(write_stat_full=True):
             self.assertEqual(len(res.init_result(del_t)), 7)
 
+    def test_store_da_one_variable(self):
+        """One var_to_assim with more obs_error_var_names than needed."""
+        del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
+        n = len(del_t)
+        da = res.init_result(del_t, DA=True)
+        step_results = {}
+        for var in helpers.cfg.vars_to_perturbate:
+            step_results[var + "_noise_mean"] = 0.0
+            step_results[var + "_noise_sd"] = 1.0
+        with config(var_to_assim=["snd"],
+                    obs_error_var_names=["sdError", "sdError_SWE"]):
+            res.storeDA(da, step_results, np.ones(n), np.full(n, 0.04),
+                        {"Assimilation_steps": [0, n]}, 0)
+        self.assertTrue((da["sdError"] == 0.04).all())
+
 
 if __name__ == "__main__":
     unittest.main()

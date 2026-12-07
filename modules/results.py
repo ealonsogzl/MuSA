@@ -76,7 +76,7 @@ def storeDA(
     else:
         var = var_to_assim[0]
         Result_df.loc[rowIndex, var] = observations_sbst
-        Result_df.loc[rowIndex, error_names] = error_sbst
+        Result_df.loc[rowIndex, error_names[0]] = error_sbst
 
     # Add perturbation parameters to Results
     for var_p in vars_to_perturbate:
