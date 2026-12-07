@@ -194,8 +194,8 @@ def get_topo_arr():
     X = np.tile(x, (len(y), 1)) * cfg.DEM_res
     Y = np.tile(y, (len(x), 1)).T * cfg.DEM_res
 
-    # Slope
-    px, py = np.gradient(dem_arr, 1)
+    # Slope (gradient per metre, not per cell)
+    px, py = np.gradient(dem_arr, cfg.DEM_res)
     slope = np.sqrt(px**2 + py**2)
     slope = np.degrees(np.arctan(slope))
 

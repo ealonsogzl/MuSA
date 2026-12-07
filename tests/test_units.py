@@ -175,6 +175,30 @@ class TestSpatialWindows(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class TestTopography(unittest.TestCase):
+    def test_slope(self):
+        """Slope of a plane DEM that rises 10 degrees to the east."""
+        tmp = tempfile.mkdtemp(prefix="musa_dem_")
+        try:
+            path = os.path.join(tmp, "plane.nc")
+            cols = np.tile(np.arange(10), (10, 1))
+            with nc.Dataset(path, "w") as ds:
+                ds.createDimension("y", 10)
+                ds.createDimension("x", 10)
+                ds.createVariable("DEM", "f8", ("y", "x"))[:] = (
+                    2000 + np.tan(np.radians(10)) * cols * 5
+                )
+            features = {
+                k: k == "slope" for k in helpers.cfg.topographic_features
+            }
+            with config(dem_path=path, nc_dem_varname="DEM", DEM_res=5,
+                        topographic_features=features):
+                slope = spM.get_topo_arr()["slope"]
+            np.testing.assert_allclose(slope, 10.0, atol=1e-6)
+        finally:
+            shutil.rmtree(tmp)
+
+
 class TestChecks(unittest.TestCase):
     def test_forcing_period(self):
         del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
