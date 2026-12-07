@@ -1351,7 +1351,7 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
             time.sleep(2)
         return
 
-    if j is None and step == 0:
+    if j is None:  # prior ensembles of the window
         files = glob.glob(
             os.path.join(
                 cfg.save_ensemble_path, "{step}pri*.pkl.blp".format(step=step)

@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 import warnings
+from unittest import mock
 
 import netCDF4 as nc
 import numpy as np
@@ -171,6 +172,23 @@ class TestSpatialWindows(unittest.TestCase):
                             dates_obs=dates_obs):
                     self.assertEqual(ifn.domain_obs_dates(), with_data)
                     self.assertEqual(list(spM.domain_steps()), starts)
+        finally:
+            shutil.rmtree(tmp)
+
+
+class TestSpatialWait(unittest.TestCase):
+    def test_prior_without_delay(self):
+        """The prior ensembles of a later window are found without waiting."""
+        tmp = tempfile.mkdtemp(prefix="musa_ens_")
+        try:
+            for k in range(len(ifn.expand_grid())):
+                name = "1pri_ensbl_{}.pkl.blp".format(k)
+                open(os.path.join(tmp, name), "w").close()
+            with config(save_ensemble_path=tmp), mock.patch.object(
+                spM.time, "sleep"
+            ) as sleep:
+                spM.wait_for_ensembles(1, 0)
+            self.assertNotIn(mock.call(2), sleep.call_args_list)
         finally:
             shutil.rmtree(tmp)
 
