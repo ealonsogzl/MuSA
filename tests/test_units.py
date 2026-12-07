@@ -20,6 +20,7 @@ import numpy as np
 import tests.helpers as helpers
 from tests.helpers import config
 
+import modules.filters as flt  # noqa: E402
 import modules.internal_fns as ifn  # noqa: E402
 import modules.met_tools as met  # noqa: E402
 import modules.models as models  # noqa: E402
@@ -232,6 +233,23 @@ class TestChecks(unittest.TestCase):
             self.assertEqual(ifn.smrt_daily_rows(del_t), [])
         with config(SMRT_daily_hour=None, da_algorithm="deterministic_OL"):
             self.assertEqual(ifn.smrt_daily_rows(del_t), [])
+
+
+class TestResampling(unittest.TestCase):
+    def test_unbiased(self):
+        """On average each particle is copied N * w times."""
+        w = np.array([0.5, 0.3, 0.1, 0.05, 0.05])
+        np.random.seed(0)
+        for name in ("residual_resample", "stratified_resample",
+                     "systematic_resample", "bootstrapping"):
+            resample = getattr(flt, name)
+            copies = np.mean(
+                [np.bincount(resample(w), minlength=len(w))
+                 for _ in range(4000)],
+                axis=0,
+            )
+            np.testing.assert_allclose(copies, len(w) * w, atol=0.06,
+                                       err_msg=name)
 
 
 class TestPerturbations(unittest.TestCase):

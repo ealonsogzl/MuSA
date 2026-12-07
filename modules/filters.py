@@ -777,7 +777,7 @@ def residual_resample(weights):
 
     # use multinormal resample on the residual to fill up the rest. This
     # maximizes the variance of the samples
-    residual = weights - num_copies  # get fractional part
+    residual = N * np.asarray(weights) - num_copies  # get fractional part
     residual /= sum(residual)  # normalize
     cumulative_sum = np.cumsum(residual)
     cumulative_sum[-1] = 1.0  # avoid round-off errors: ensures sum is one
