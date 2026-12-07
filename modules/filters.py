@@ -1192,10 +1192,10 @@ def implement_assimilation(Ensemble, step):
                 resampled_particles = resampled_indexes(wgth)
                 Ensemble.resample(resampled_particles, do_res=j != 0)
 
-                # get resampled parameters
-                thetaprop = get_parameters(Ensemble, j)
-                # transform to normal space
-                thetaprop = transform_space(thetaprop, "to_normal")
+                # resampled parameters of this proposal (normal space). Not
+                # get_parameters: resample does not resample noise_iter
+                # (the proposal of the iterations j > 0) for ProPBS
+                thetaprop = proposal[:, resampled_particles]
                 diversity = Neff / Ensemble.members
                 # Calculate the mean vector of the proposed parameter ensemble
                 thetapropm = np.mean(thetaprop, axis=1)
