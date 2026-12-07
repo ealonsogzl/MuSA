@@ -377,9 +377,11 @@ def AMIS(obs, pred, R, prim, pric, propm, propc, props):
     else:
         raise Exception("R must be a scalar, m x 1 vector.")
     with threadpool_limits_safe(limits=cfg.numpy_threads, user_api="blas"):
-        cy = np.linalg.det(2 * np.pi * np.diag(R)) ** (-0.5)
-        c0 = np.linalg.det(2 * np.pi * pric) ** (-0.5)
-        b = cy * c0
+        # log of the normalising constants: det(2*pi*diag(R)) underflows
+        # (or overflows) with a few hundred observations in the window
+        log_cy = -0.5 * np.sum(np.log(2 * np.pi * R))
+        log_c0 = -0.5 * np.linalg.slogdet(2 * np.pi * pric)[1]
+        log_b = log_cy + log_c0
 
         phi = np.zeros([Ne, Nl])  # negative log of target
         lsepsi = np.zeros([Ne, Nl])  # logsumexp of the DM proposal
@@ -410,7 +412,7 @@ def AMIS(obs, pred, R, prim, pric, propm, propc, props):
             lsepsiell = psijx + np.log(np.sum(np.exp(psijs), 1))
             lsepsi[:, ell] = lsepsiell
 
-        logwt = np.log(b) - phi - lsepsi
+        logwt = log_b - phi - lsepsi
         logwt = logwt.flatten("F")  # Purposely flattening column major order
         lwtx = np.max(logwt)
         lselwt = lwtx + np.log(np.sum(np.exp(logwt - lwtx)))

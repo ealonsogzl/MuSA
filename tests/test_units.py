@@ -327,6 +327,36 @@ class TestResampling(unittest.TestCase):
                                        err_msg=name)
 
 
+class TestAMIS(unittest.TestCase):
+    def test_many_observations(self):
+        """
+        AdaPBS weights (one iteration) against exp(-target + proposal),
+        also with hundreds of observations in the window.
+        """
+        rng = np.random.default_rng(0)
+        Ne, Np = 20, 2
+        prim, pric = np.zeros(Np), np.eye(Np)
+        propm, propc = np.full((Np, 1), 0.1), (0.8 * np.eye(Np))[:, :, None]
+        props = rng.normal(size=(Np, Ne, 1))
+        x = props[:, :, 0]
+        for No, r in ((10, 0.04), (600, 0.04), (300, 4.0)):
+            obs = rng.normal(size=No)
+            noise = rng.normal(scale=0.3, size=(No, Ne, 1))
+            pred = obs[:, None, None] + noise
+            R = np.full(No, r)
+            w, _ = flt.AMIS(obs, pred, R, prim, pric, propm, propc, props)
+            target = 0.5 * np.sum(x**2, 0) + 0.5 * np.sum(
+                (obs[:, None] - pred[:, :, 0]) ** 2 / r, 0
+            )
+            a = x - propm
+            b = np.linalg.solve(propc[:, :, 0], a)
+            proposal = -0.5 * np.sum(a * b, 0)
+            logw = -target - proposal
+            expected = np.exp(logw - logw.max())
+            np.testing.assert_allclose(w, expected / expected.sum(),
+                                       rtol=1e-9, err_msg=str(No))
+
+
 class TestPerturbations(unittest.TestCase):
     def messages(self, variables, strategies):
         with config(vars_to_perturbate=variables,
