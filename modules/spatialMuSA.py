@@ -1405,7 +1405,10 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
                             _remove_quietly(f)
 
                     # if end of the Kalman iterations move ensembles to results
-                    if j == cfg.max_iterations - 1:
+                    # (already there if save_ensemble_path is output_path)
+                    if j == cfg.max_iterations - 1 and not os.path.samefile(
+                        cfg.save_ensemble_path, cfg.output_path
+                    ):
                         for f in files:
                             shutil.move(f, cfg.output_path)
 

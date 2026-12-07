@@ -194,6 +194,21 @@ class TestSpatialWait(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_ensembles_in_output_path(self):
+        """save_ensemble_path = output_path: last iteration of a window."""
+        tmp = tempfile.mkdtemp(prefix="musa_ens_")
+        j = ifn.cfg.max_iterations - 1
+        try:
+            for k in range(len(ifn.expand_grid())):
+                name = "0_{}it_ensbl_{}.pkl.blp".format(j, k)
+                open(os.path.join(tmp, name), "w").close()
+            with config(save_ensemble_path=tmp, output_path=tmp + "/"), \
+                    mock.patch.object(spM.time, "sleep"):
+                spM.wait_for_ensembles(0, 0, j)
+            self.assertEqual(len(os.listdir(tmp)), len(ifn.expand_grid()))
+        finally:
+            shutil.rmtree(tmp)
+
 
 class TestDistances(unittest.TestCase):
     def distances(self, dist_algo, distance_mat_calc, coords):
