@@ -1268,7 +1268,11 @@ def create_ensemble_cell(
 
     # Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
 
-    if step == 0 or new_prior_each_window():
+    # With real_time_restart the first window goes on with the posterior of
+    # the previous run (as in point_scale), unless ES/IES draw new maps
+    if (
+        step == 0 and not Ensemble.real_time_restart
+    ) or new_prior_each_window():
         GSC_filename = str(gsc_count) + "_GSC.nc"
 
         Ensemble.create(
