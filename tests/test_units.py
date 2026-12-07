@@ -275,6 +275,13 @@ class TestChecks(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "dates_obs out of"):
                 ifn.pre_cheks()
 
+    def test_observations_between_timesteps(self):
+        dates_obs = list(ifn.cfg.dates_obs)
+        dates_obs[0] = dates_obs[0][:-2] + "30"  # hh:30 with dt = 1 h
+        with config(dates_obs=dates_obs):
+            with self.assertWarnsRegex(UserWarning, "not timesteps"):
+                ifn.pre_cheks()
+
 
     def test_rain_fraction_float32(self):
         """temp_thld: no NaN with float32 forcing above ~300.75 K."""

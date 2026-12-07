@@ -154,6 +154,16 @@ def pre_cheks():
             "them and their observation files".format(len(outside), outside[0])
         )
 
+    # An observation between two timesteps goes to the next one
+    timesteps = set(generate_dates(date_ini, date_end))
+    off_grid = [d for d in get_dates_obs() if d not in timesteps]
+    if off_grid:
+        warnings.warn(
+            "{} dates_obs are not timesteps of the simulation (date_ini + "
+            "n * dt; first: {}); they are assimilated at the next "
+            "timestep".format(len(off_grid), off_grid[0])
+        )
+
     # dIm and snow17 have no SMRT coupling: run_smrt was silently ignored
     if cfg.run_smrt and import_smrt() is None:
         raise Exception(
