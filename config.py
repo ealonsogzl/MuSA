@@ -33,7 +33,10 @@ tmp_path = None
 # -----------------------------------
 
 # If restart_run is enabled, the outputs will not be overwritten. MuSA will
-# try to restart the simulation from the incomplete outputs
+# try to restart the simulation from the incomplete outputs.
+# Spatial_propagation with HPC.array: all the array tasks must start at the
+# same time, a task that starts later can block all of them (they count the
+# ensembles left by the interrupted run)
 restart_run = False
 # If save_int_forcing, and intermediate file is generated to speed up
 # other simulations that use the same forcing
