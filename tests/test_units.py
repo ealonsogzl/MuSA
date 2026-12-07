@@ -5,8 +5,10 @@ Run from the repository folder:
     python -m unittest discover -s tests -v
 """
 
+import contextlib
 import datetime as dt
 import glob
+import io
 import os
 import shutil
 import tempfile
@@ -191,6 +193,37 @@ class TestSpatialWait(unittest.TestCase):
             self.assertNotIn(mock.call(2), sleep.call_args_list)
         finally:
             shutil.rmtree(tmp)
+
+
+class TestDistances(unittest.TestCase):
+    def distances(self, dist_algo, distance_mat_calc, coords):
+        """Distances (dist_0.nc) and correlations of get_rho."""
+        tmp = tempfile.mkdtemp(prefix="musa_dist_")
+        try:
+            with config(dist_algo=dist_algo, c=[1.2, 1.2],
+                        distance_mat_calc=distance_mat_calc,
+                        spatial_propagation_storage_path=tmp), \
+                    mock.patch.object(spM, "calculate_coords",
+                                      return_value=coords), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rho = spM.get_rho(0)[0].toarray()
+            with nc.Dataset(os.path.join(tmp, "dist_0.nc")) as ds:
+                dist = np.ma.filled(ds["Dist"][:], np.nan)
+        finally:
+            shutil.rmtree(tmp)
+        return dist, rho
+
+    def test_kdtree_as_regular(self):
+        """
+        KDtree gives the distances and correlations of Regular, also with
+        another dist_algo and with two cells at distance 0.
+        """
+        coords = np.array([[0, 0], [0, 0], [1, 0], [2, 1], [5, 5]], float)
+        for dist_algo in ("euclidean", "cityblock"):
+            regular = self.distances(dist_algo, "Regular", coords)
+            kdtree = self.distances(dist_algo, "KDtree", coords)
+            for a, b in zip(kdtree, regular):
+                np.testing.assert_allclose(a, b, err_msg=dist_algo)
 
 
 class TestTopography(unittest.TestCase):

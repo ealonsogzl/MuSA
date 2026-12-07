@@ -597,8 +597,17 @@ def get_rho(prior_id):
 
         A = cKDTree(coords)
 
+        # KDtree only has Minkowski distances: the p of dist_algo
+        p_dist = {"euclidean": 2.0, "cityblock": 1.0, "chebyshev": np.inf}
+        if cfg.dist_algo not in p_dist:
+            raise Exception(
+                "distance_mat_calc = 'KDtree' works with dist_algo "
+                "'euclidean', 'cityblock' or 'chebyshev', not '{}' (use "
+                "'Regular' or 'Sparse')".format(cfg.dist_algo)
+            )
+
         d = A.sparse_distance_matrix(
-            A, max(c) * 2, p=2.0, output_type="coo_matrix"
+            A, max(c) * 2, p=p_dist[cfg.dist_algo], output_type="coo_matrix"
         )
         # Scompute correlations01
 
@@ -640,10 +649,11 @@ def get_rho(prior_id):
             # Save line by line, to not todense() the whole d matrix
             print(n)
 
-            tmp_dis = d[:, [n]].todense()
-            # NOTE: this masks the current cell, but the current cell
-            # is added anyway when the neig is created
-            tmp_dis[tmp_dis == 0.0] = np.nan
+            # NaN beyond 2c, as in "Regular". Every stored pair is a
+            # neighbour, also at distance 0 (cells with the same coords)
+            col = d[:, [n]]
+            tmp_dis = np.full(coords.shape[0], np.nan)
+            tmp_dis[col.indices] = col.data
             tmp_dis[n] = 0.0  # put 0 in diagonal
 
             distnc[:, n] = tmp_dis
