@@ -860,6 +860,18 @@ def set_forcing_block(ncells, run_id=None):
         os.environ["MUSA_RUN_ID"] = run_id
 
 
+def check_hpc_task(task_number, task_id):
+    """HPC.array tasks are numbered from 1 (task_id is that number - 1)."""
+    if not 0 <= task_id < task_number:
+        raise Exception(
+            "HPC.array: task {} of {}. The tasks are numbered from 1 to the "
+            "number of tasks (e.g. #SBATCH --array=1-{}): with other numbers "
+            "the cells of some tasks are not run".format(
+                task_id + 1, task_number, task_number
+            )
+        )
+
+
 # Spatial_propagation reads the forcing of every cell in every DA window.
 # The first window keeps a copy of it for the others in a folder of this run
 # (MUSA_RUN_ID, set by main.py), removed at the end. Intermediate files of

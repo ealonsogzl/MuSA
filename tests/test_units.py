@@ -275,6 +275,13 @@ class TestChecks(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "dates_obs out of"):
                 ifn.pre_cheks()
 
+    def test_hpc_task_numbers(self):
+        for task_id in (0, 1):  # tasks 1 and 2 of 2
+            ifn.check_hpc_task(2, task_id)
+        for task_id in (-1, 2):  # tasks 0 and 3 of 2
+            with self.assertRaisesRegex(Exception, "numbered from 1"):
+                ifn.check_hpc_task(2, task_id)
+
     def test_var_to_prop(self):
         for var_to_prop in (["SWE"], "snd"):
             with config(implementation="Spatial_propagation",

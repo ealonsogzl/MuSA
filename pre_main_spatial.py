@@ -34,6 +34,7 @@ def main():
 
         HPC_task_number = int(sys.argv[1])
         HPC_task_id = int(sys.argv[2])-1
+        ifn.check_hpc_task(HPC_task_number, HPC_task_id)
 
         # one prior map per DA window (ES/IES) or only one (EnKF/IEnKF)
         n_maps = spM.n_prior_maps(ini_DA_window)

@@ -114,6 +114,7 @@ def MuSA():
             HPC_task_number = int(sys.argv[1])
             nprocess = int(sys.argv[2])
             HPC_task_id = int(sys.argv[3]) - 1
+            ifn.check_hpc_task(HPC_task_number, HPC_task_id)
 
             ids = np.arange(0, grid.shape[0])
             ids = ids % HPC_task_number == HPC_task_id
@@ -158,6 +159,7 @@ def MuSA():
             HPC_task_number = int(sys.argv[1])
             nprocess = int(sys.argv[2])
             HPC_task_id = int(sys.argv[3]) - 1
+            ifn.check_hpc_task(HPC_task_number, HPC_task_id)
 
             ids = ids % HPC_task_number == HPC_task_id
 
