@@ -39,11 +39,10 @@ if cfg.DAsord:
 
 model_columns = tuple(model_columns)
 
-# Soil under the snow, as in FSM2: 4 layers (thickness in m, top to bottom),
-# initial temperature (K) and fraction of saturation. The bottom of the soil
-# is insulated (SOIL_FLUX = TRUE, GEO_HEAT = 0), so no TSG is needed
+# Soil under the snow, as in FSM2: 4 layers (thickness in m, top to bottom)
+# and fraction of saturation; the initial temperature is SOIL_T0 of config.py
+# The bottom of the soil is insulated (SOIL_FLUX = TRUE, GEO_HEAT = 0), so no TSG is needed
 SOIL_DZ = (0.1, 0.2, 0.4, 0.8)
-SOIL_T0 = 285.0
 SOIL_FSAT = 0.5
 
 
@@ -275,12 +274,27 @@ def forcing_table(lat_idx, lon_idx, step=0):
             forcing_df["k"] = k
 
         forcing_df = unit_conversion(forcing_df)
+
+        # initial soil temperature of the cell, from the whole forcing
+        forcing_df["Tsoil0"] = initial_soil_temperature(forcing_df["Ta"])
+
         ifn.check_forcing_period(len(forcing_df.index), del_t)
 
         # write intermediate file to avoid re-reading the nc files
         ifn.write_intermediate_forcing(final_directory, forcing_df)
 
     return forcing_df
+
+def initial_soil_temperature(air_temp):
+    """
+    Initial soil temperature (K): SOIL_T0 of config.py or mean air
+    temperature of the first year of forcing if "MAAT"
+    """
+    if cfg.SOIL_T0 == "MAAT":
+        n_year = int(round(365 * 86400 / cfg.dt))
+        return float(np.nanmean(np.asarray(air_temp)[:n_year]))
+
+    return float(cfg.SOIL_T0)
 
 
 def unit_conversion(forcing_df):
@@ -390,6 +404,7 @@ def model_forcing_wrt(forcing_df, wd_path, step=0):
         write_empty_smet(
             Path(os.path.join(wd_path, "input", "justacell.sno")),
             firstdate.strftime("%Y-%m-%dT%H:%M:%S"),
+            soil_t0 = float(forcing_df["Tsoil0"].iloc[0]),
         )
 
     params = None
@@ -602,6 +617,7 @@ def read_smet(filepath, variables=None):
 def write_empty_smet(
     output_file: str | Path,
     profile_date: str | dt.datetime,
+    soil_t0: float = 285.0,
 ) -> None:
     """
     Escribe un archivo SMET vacío con una fecha de perfil modificable.
@@ -615,6 +631,9 @@ def write_empty_smet(
         Fecha del perfil. Puede proporcionarse como:
         - datetime
         - String con formato 'YYYY-MM-DDTHH:MM:SS'
+
+    soil_t0 : float
+        Initial temperature of the soil (K), the same in all layers
     """
 
     # With METAMORPHISM_MODEL = NIED, SNOWPACK writes the dsm column in its
@@ -646,7 +665,7 @@ def write_empty_smet(
     f_w = round(SOIL_FSAT * Vsat, 4)
     f_v = round(1 - f_s - f_w, 4)
     soil = "".join(
-        f"{profile_date} {dz:.3f} {SOIL_T0:.3f} 0.0000 {f_w:.4f} {f_v:.4f} "
+        f"{profile_date} {dz:.3f} {soil_t0:.3f} 0.0000 {f_w:.4f} {f_v:.4f} "
         f"{f_s:.4f} {rho_s:.1f} {k_s:.4f} {c_s:.2f} "
         "10000 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
         for dz in SOIL_DZ[::-1]
