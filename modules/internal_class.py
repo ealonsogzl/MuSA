@@ -20,12 +20,20 @@ if cfg.run_smrt:
 import modules.met_tools as met
 import modules.internal_fns as fns
 
+def _smrt_rows(observations):
+    """
+    observations is a (time x observed variables) array, so a plain
+    'np.where(...)' repeats a date once per variable, and SMRT would 
+    run several times for the same profile. Fixing this
+    """
+    return np.unique(np.where(~np.isnan(observations))[0])
+
 
 def _apply_smrt(state, forcing, observations):
     """Apply SMRT when the FSM2mem backend is used with ``run_smrt``."""
     if cfg.run_smrt and cfg.numerical_model == "FSM2mem":
         k = forcing["k"].values[0]
-        idx_smrt = np.where(~np.isnan(observations))[0]
+        idx_smrt = _smrt_rows(observations)
         return smrt.run_SMRT(idx_smrt, state, k)
     return state
 
@@ -156,7 +164,7 @@ class SnowEnsemble:
 
             if cfg.run_smrt:
                 k = forcing_sbst["k"].values[0]
-                idx_smrt = np.where(~np.isnan(self.observations))[0]
+                idx_smrt = _smrt_rows(self.observations)
                 origin_state_tmp = smrt.run_SMRT(idx_smrt, origin_state_tmp, k)
 
         elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
@@ -278,7 +286,7 @@ class SnowEnsemble:
 
                 if cfg.run_smrt:
                     k = member_forcing["k"].values[0]
-                    idx_smrt = np.where(~np.isnan(self.observations))[0]
+                    idx_smrt = _smrt_rows(self.observations)
                     state_tmp = smrt.run_SMRT(idx_smrt, state_tmp, k)
 
             elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
@@ -363,7 +371,7 @@ class SnowEnsemble:
 
                     if cfg.run_smrt:
                         k = member_forcing["k"].values[0]
-                        idx_smrt = np.where(~np.isnan(self.observations))[0]
+                        idx_smrt = _smrt_rows(self.observations)
                         state_tmp = smrt.run_SMRT(idx_smrt, state_tmp, k)
 
                 elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
@@ -466,7 +474,7 @@ class SnowEnsemble:
 
                 if cfg.run_smrt:
                     k = member_forcing["k"].values[0]
-                    idx_smrt = np.where(~np.isnan(self.observations))[0]
+                    idx_smrt = _smrt_rows(self.observations)
                     state_tmp = smrt.run_SMRT(idx_smrt, state_tmp, k)
 
             elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
