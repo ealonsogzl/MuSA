@@ -915,77 +915,65 @@ def read_snowpack_profile(filename, variables, rename=None):
     # ------------------------------------------------------------------
     # data
     # ------------------------------------------------------------------
-    rows = []
-
-    current_time = None
-    current_data = {}
+    stamps = []  # timestamp strings, parsed all at once
+    steps = []  # per timestep: {code: list of value strings}
+    columns = []  # (code, layer) in order of first appearance
+    n_seen = dict.fromkeys(variable_codes, 0)  # layers seen per code
 
     with open(filename, "r") as f:
 
-        in_data = False
+        for line in f:
+            if line.strip() == "[DATA]":
+                break
+
+        current_data = None
 
         for line in f:
-
-            line = line.strip()
-
-            if line == "[DATA]":
-                in_data = True
-                continue
-
-            if not in_data:
-                continue
-
-            parts = line.split(",")
-
+            parts = line.strip().split(",")
             code = parts[0]
 
             # Nuevo timestep
             if code == "0500":
 
-                if current_time is not None:
-                    row = {"timestamp": current_time}
-                    row.update(current_data)
-                    rows.append(row)
-
-                current_time = pd.to_datetime(
-                    parts[1],
-                    format="%d.%m.%Y %H:%M:%S",
-                )
-
+                stamps.append(parts[1])
                 current_data = {}
+                steps.append(current_data)
                 continue
 
-            if code not in variable_codes:
+            if current_data is None or code not in n_seen:
                 continue
 
             if len(parts) < 3:
                 continue
 
-            n_elems = int(parts[1])
-            values = parts[2:]
+            values = parts[2:2 + int(parts[1])]
+            current_data[code] = values
 
-            base_name = code_to_output_name[code]
+            for i in range(n_seen[code], len(values)):
+                columns.append((code, i))
+            n_seen[code] = max(n_seen[code], len(values))
 
-            for i in range(min(n_elems, len(values))):
+    # (n timesteps x n layers) array per variable, NaN where a timestep has
+    # fewer layers
+    data = {}
+    for code in variable_codes:
+        arr = np.full((len(steps), n_seen[code]), np.nan)
+        for t, step in enumerate(steps):
+            values = step.get(code)
+            if values:
+                arr[t, : len(values)] = np.asarray(values, dtype=float)
+        data[code] = arr
 
-                colname = f"{base_name}_layer{i + 1}"
-
-                try:
-                    value = float(values[i])
-                except ValueError:
-                    value = values[i]
-
-                current_data[colname] = value
-
-    # último timestep
-    if current_time is not None:
-
-        row = {"timestamp": current_time}
-        row.update(current_data)
-        rows.append(row)
-
-    df = pd.DataFrame(rows)
-    df = df.set_index("timestamp")
+    df = pd.DataFrame(
+        {
+            f"{code_to_output_name[code]}_layer{i + 1}": data[code][:, i]
+            for code, i in columns
+        },
+        index=pd.DatetimeIndex(
+            pd.to_datetime(stamps, format="%d.%m.%Y %H:%M:%S"),
+            name="timestamp",
+        ),
+    )
 
     return df
 
@@ -1147,20 +1135,29 @@ def model_read_output(wd_path, step, read_dump=True):
             read_smet(files[0], variables=["timestamp"])["timestamp"]
         )
 
-    if cfg.post_profile:
+    # the .pro is read once, with the variables of both post_profile and
+    # run_smrt
+    pro_vars = {}
+    if cfg.post_profile or cfg.run_smrt:
+        pro_vars.update({
+            "0501": "Dsnw",  # height (cm)
+            "0502": "rhosnw",  # density (kg m-3)
+        })
+    if cfg.run_smrt:
+        pro_vars.update({
+            "0503": "Tsnow",  # Temp (C)
+            "0506": "lWE",  # liquid water content by volume (%)
+            "0535": "Rgrnm",  # optical equivalent grain size (mm)
+        })
+    if pro_vars:
 
         file_pro = list(directory.glob("*.pro"))
-        df = read_snowpack_profile(
-            file_pro[0],
-            variables=[
-                "0501",  # height (cm)
-                "0502",  # density (kg m-3)
-            ],
-            rename={
-                "0501": "Dsnw",
-                "0502": "rhosnw",
-            },
+        profile = read_snowpack_profile(
+            file_pro[0], variables=list(pro_vars), rename=pro_vars
         )
+
+    if cfg.post_profile:
+        df = profile.filter(regex=r"^(Dsnw|rhosnw)_layer")
         df = drop_soil(df)
 
         D = df.filter(regex=r"^Dsnw_layer") / 100
@@ -1197,24 +1194,7 @@ def model_read_output(wd_path, step, read_dump=True):
 
     if cfg.run_smrt:
 
-        file_pro = list(directory.glob("*.pro"))
-        df = read_snowpack_profile(
-            file_pro[0],
-            variables=[
-                "0501",  # height (cm)
-                "0502",  # density (kg m-3)
-                "0503",  # Temp (C)
-                "0506",  # liquid water content by volume (%)
-                "0535",  # optical equivalent grain size (mm)
-            ],
-            rename={
-                "0501": "Dsnw",
-                "0502": "rhosnw",
-                "0503": "Tsnow",
-                "0506": "lWE",
-                "0535": "Rgrnm",
-            },
-        )
+        df = profile
         # units, all columns at once: assigning each variable splitted
         # the DataFrame in one block per column (PerformanceWarning).
         # variable: (factor, offset); SI: value * factor + offset
