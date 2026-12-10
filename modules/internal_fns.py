@@ -146,6 +146,17 @@ def pre_cheks():
             "({}), not {!r}".format(cfg.var_to_assim, cfg.var_to_prop)
         )
 
+    if cfg.numerical_model == "SNOWPACK":
+        soil_t0 = cfg.SOIL_T0
+        if soil_t0 != "MAAT" and (
+            isinstance(soil_t0, bool)
+            or not isinstance(soil_t0, (int, float))
+            or not 200 < soil_t0 < 320
+        ):
+            raise Exception(
+                'SOIL_T0 must be a temperature in K (e.g. 273.15) or "MAAT"'
+            )
+
     missing =[v for v in cfg.var_to_assim if v not in model.model_columns]
     if missing:
         raise Exception(

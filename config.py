@@ -349,6 +349,11 @@ pro_domains = 10
 # ("Temperature out of bound at beginning of iteration")
 snowpack_tstep = 15
 
+# Initial soil temperature (K) of the soil layers under the snowpack, at the 
+# start of the run. Has to be a number (same for all cells), or "MAAT":
+# the mean air temperature of the first year of forcing.
+SOIL_T0 = 285.0
+
 # Parameterizations, see SNOWPACK documentation (keys of its .ini file)
 # turbulent exchange: RICHARDSON, NEUTRAL, MO_LOG_LINEAR, MO_HOLTSLAG,
 # MO_STEARNS, MO_MICHLMAYR, MO_SCHLOEGL_UNI, MO_SCHLOEGL_MULTI,
