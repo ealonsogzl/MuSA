@@ -153,6 +153,8 @@ conda activate MuSA
 python -m unittest discover -s tests -v
 ```
 
+GitHub runs them on every push to `dev` or `main` and on every pull request ([workflow](.github/workflows/tests.yml)).
+
 Complete runs of every implementation (several minutes; FSM2 needs gfortran), compared with [reference values](tests/reference_results.json):
 
 ```

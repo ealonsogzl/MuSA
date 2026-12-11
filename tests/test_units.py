@@ -8,6 +8,7 @@ Run from the repository folder:
 import contextlib
 import datetime as dt
 import glob
+import importlib.util
 import io
 import os
 import shutil
@@ -579,6 +580,9 @@ class TestModels(unittest.TestCase):
         with config(numerical_model="snow17"):
             self.assertIsNone(models.import_smrt())
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("smrt"), "needs SMRT (pip install -e .[smrt])"
+    )
     def test_snow_layers_for_smrt(self):
         import modules.FSM2SMRT as fsmrt
 
