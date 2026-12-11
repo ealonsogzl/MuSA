@@ -323,8 +323,12 @@ def io_write(filename_or_obj, obj=None, codec="lz4", clevel=3, in_mem=False):
     if in_mem:
         return compressed
     else:
-        with open(filename_or_obj, "wb") as f:
+        # Written under another name and renamed when complete: the HPC.array
+        # tasks that count the files, and restart_run, never see half a file
+        tmp_name = "{}.{}.tmp".format(filename_or_obj, os.getpid())
+        with open(tmp_name, "wb") as f:
             f.write(compressed)
+        os.replace(tmp_name, filename_or_obj)
 
 
 def io_read(source, in_mem=False):

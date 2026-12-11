@@ -209,6 +209,23 @@ class TestSpatialWait(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_whole_files(self):
+        """io_write: a file is under its name only when complete."""
+        tmp = tempfile.mkdtemp(prefix="musa_ens_")
+        name = os.path.join(tmp, "0pri_ensbl_1_1_obsTrue.pkl.blp")
+        try:
+            ifn.io_write(name, {"a": 1})
+            # killed before the end of the write of a new version
+            with mock.patch("os.replace", side_effect=OSError("killed")):
+                with self.assertRaises(OSError):
+                    ifn.io_write(name, {"a": 2})
+            self.assertEqual(ifn.io_read(name), {"a": 1})
+            self.assertEqual(glob.glob(os.path.join(tmp, "*.pkl.blp")), [name])
+            ifn.io_write(name, {"a": 2})
+            self.assertEqual(ifn.io_read(name), {"a": 2})
+        finally:
+            shutil.rmtree(tmp)
+
 
 class TestDistances(unittest.TestCase):
     def distances(self, dist_algo, distance_mat_calc, coords):
