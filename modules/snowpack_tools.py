@@ -16,13 +16,11 @@ import config as cfg
 import constants as cnt
 import modules.met_tools as met
 import secrets
-import copy
 import pdcast as pdc
 import warnings
 import numpy as np
 import netCDF4 as nc
 import modules.internal_fns as ifn
-from statsmodels.stats.weightstats import DescrStatsW
 
 if cfg.run_smrt:
     import modules.SNOWPACK2SMRT as smrt
@@ -41,6 +39,12 @@ if cfg.DAsord:
 
 model_columns = tuple(model_columns)
 
+# Soil under the snow, as in FSM2: 4 layers (thickness in m, top to bottom)
+# and fraction of saturation; the initial temperature is SOIL_T0 of config.py
+# The bottom of the soil is insulated (SOIL_FLUX = TRUE, GEO_HEAT = 0), so no TSG is needed
+SOIL_DZ = (0.1, 0.2, 0.4, 0.8)
+SOIL_FSAT = 0.5
+
 
 def model_copy(y_id, x_id):
 
@@ -51,8 +55,9 @@ def model_copy(y_id, x_id):
         final_directory = os.path.join(tmp_dir, (str(y_id) + "_" + str(x_id)))
     else:
         token = secrets.token_urlsafe(16)  # safe path to run multiple sesions
+        # absolute: the model is run with cwd = final_directory
         final_directory = os.path.join(
-            to_directory, token, (str(y_id) + "_" + str(x_id))
+            os.path.abspath(to_directory), token, (str(y_id) + "_" + str(x_id))
         )
     if os.path.exists(final_directory):
         shutil.rmtree(final_directory, ignore_errors=True)
@@ -120,15 +125,10 @@ def forcing_table(lat_idx, lon_idx, step=0):
         intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
     )
 
-    # try to read the forcing from a dumped file
-    if os.path.exists(final_directory) and (
-        cfg.restart_forcing
-        or (cfg.implementation == "Spatial_propagation" and step != 0)
-    ):
-
-        forcing_df = ifn.io_read(final_directory)
-
-    else:
+    # forcing already read (restart_forcing, or a previous window of this
+    # Spatial_propagation run)
+    forcing_df = ifn.read_intermediate_forcing(final_directory, step)
+    if forcing_df is None:
 
         # Open each forcing file once and extract every variable needed by
         # this model, instead of one full pass over the files per variable.
@@ -274,14 +274,27 @@ def forcing_table(lat_idx, lon_idx, step=0):
             forcing_df["k"] = k
 
         forcing_df = unit_conversion(forcing_df)
-        if len(del_t) != len(forcing_df.index):
-            raise Exception("date_end - date_ini longuer than forcing")
+
+        # initial soil temperature of the cell, from the whole forcing
+        forcing_df["Tsoil0"] = initial_soil_temperature(forcing_df["Ta"])
+
+        ifn.check_forcing_period(len(forcing_df.index), del_t)
 
         # write intermediate file to avoid re-reading the nc files
-        if cfg.save_int_forcing:
-            ifn.io_write(final_directory, forcing_df)
+        ifn.write_intermediate_forcing(final_directory, forcing_df)
 
     return forcing_df
+
+def initial_soil_temperature(air_temp):
+    """
+    Initial soil temperature (K): SOIL_T0 of config.py or mean air
+    temperature of the first year of forcing if "MAAT"
+    """
+    if cfg.SOIL_T0 == "MAAT":
+        n_year = int(round(365 * 86400 / cfg.dt))
+        return float(np.nanmean(np.asarray(air_temp)[:n_year]))
+
+    return float(cfg.SOIL_T0)
 
 
 def unit_conversion(forcing_df):
@@ -349,7 +362,6 @@ def model_forcing_wrt(forcing_df, wd_path, step=0):
         ret_fr=True,
     )
     temp_forz_def.insert(4, "PSUM_PH", rain_fr)
-    temp_forz_def.insert(4, "TSG", np.full_like(rain_fr, 273.15))
 
     temp_forz_def["Prec"] = temp_forz_def["Prec"] * cfg.dt
     temp_forz_def["RH"] = temp_forz_def["RH"] / 100
@@ -388,10 +400,11 @@ def model_forcing_wrt(forcing_df, wd_path, step=0):
     file_name = os.path.join(wd_path, "input", "justacell.smet")
     write_smet(temp_forz_def, file_name)
 
-    if step == 0:  # FSM no, pero snowpack siempre hay qeu dar init con
+    if step == 0:  # unlike FSM2, SNOWPACK always needs an initial state:
         write_empty_smet(
             Path(os.path.join(wd_path, "input", "justacell.sno")),
             firstdate.strftime("%Y-%m-%dT%H:%M:%S"),
+            soil_t0 = float(forcing_df["Tsoil0"].iloc[0]),
         )
 
     params = None
@@ -410,7 +423,7 @@ def write_smet(
     timezone: float = 0.0,
 ) -> None:
 
-    # Timestamps como strings solo una vez
+    # timestamps as strings only once
     timestamps = pd.to_datetime(
         {
             "year": df["year"],
@@ -420,9 +433,9 @@ def write_smet(
         }
     ).dt.strftime("%Y-%m-%dT%H:%M")
 
-    # NumPy es más rápido que iterar sobre filas pandas
+    # numpy is faster than iterating over pandas rows
     values = (
-        df[["TSG", "PSUM_PH", "SW", "LW", "Prec", "Ta", "RH", "Ua", "Ps"]]
+        df[["PSUM_PH", "SW", "LW", "Prec", "Ta", "RH", "Ua", "Ps"]]
         .fillna(-999)
         .to_numpy(dtype=np.float64)
     )
@@ -437,7 +450,7 @@ def write_smet(
         f"altitude = {altitude}\n"
         "nodata = -999\n"
         f"tz = {timezone}\n"
-        "fields = timestamp TSG PSUM_PH ISWR ILWR PSUM TA RH VW P\n"
+        "fields = timestamp PSUM_PH ISWR ILWR PSUM TA RH VW P\n"
         "[DATA]\n"
     )
 
@@ -451,7 +464,6 @@ def write_smet(
             np.column_stack((timestamps, values)),
             fmt=[
                 "%s",  # timestamp
-                "%.2f",  # TSG
                 "%.1f",  # PSUM_PH
                 "%.1f",  # ISWR
                 "%.2f",  # ILWR
@@ -605,6 +617,7 @@ def read_smet(filepath, variables=None):
 def write_empty_smet(
     output_file: str | Path,
     profile_date: str | dt.datetime,
+    soil_t0: float = 285.0,
 ) -> None:
     """
     Escribe un archivo SMET vacío con una fecha de perfil modificable.
@@ -618,16 +631,45 @@ def write_empty_smet(
         Fecha del perfil. Puede proporcionarse como:
         - datetime
         - String con formato 'YYYY-MM-DDTHH:MM:SS'
+
+    soil_t0 : float
+        Initial temperature of the soil (K), the same in all layers
     """
+
+    # With METAMORPHISM_MODEL = NIED, SNOWPACK writes the dsm column in its
+    # restart (.sno) files, but reads it only with READ_DSM=TRUE. The initial
+    # .sno needs that column too
+    if cfg.METAMORPHISM_MODEL == "NIED":
+        dsm_field, dsm_value = " dsm", " 0"
+    else:
+        dsm_field, dsm_value = "", ""
 
     if isinstance(profile_date, dt.datetime):
         profile_date = profile_date.strftime("%Y-%m-%dT%H:%M:%S")
     else:
-        # Comprueba que el string tenga el formato esperado
+        # expected format of the string
         profile_date = dt.datetime.strptime(
             profile_date,
             "%Y-%m-%dT%H:%M:%S",
         ).strftime("%Y-%m-%dT%H:%M:%S")
+
+    # Soil layers (bottom to top) with the soil of FSM2 (FSM2.F90), from
+    # the clay and sand fractions of constants.py
+    fcly, fsnd = cnt.fcly, cnt.fsnd
+    Vsat = 0.505 - 0.037 * fcly - 0.142 * fsnd  # porosity
+    hcap_soil = (2.128 * fcly + 2.385 * fsnd) * 1e6 / (fcly + fsnd)  # J/K/m3
+    rho_s = 2650.0  # density of the soil minerals (kg/m3)
+    k_s = 1.16**fcly * 1.57 ** (1 - fcly)  # their conductivity (W/m/K)
+    c_s = hcap_soil / ((1 - Vsat) * rho_s)  # same dry heat capacity as FSM2
+    f_s = round(1 - Vsat, 4)
+    f_w = round(SOIL_FSAT * Vsat, 4)
+    f_v = round(1 - f_s - f_w, 4)
+    soil = "".join(
+        f"{profile_date} {dz:.3f} {soil_t0:.3f} 0.0000 {f_w:.4f} {f_v:.4f} "
+        f"{f_s:.4f} {rho_s:.1f} {k_s:.4f} {c_s:.2f} "
+        "10000 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
+        for dz in SOIL_DZ[::-1]
+    )
 
     header = f"""SMET 1.1 ASCII
 [HEADER]
@@ -642,7 +684,7 @@ ProfileDate      = {profile_date}
 HS_Last          = 0.0000
 SlopeAngle       = 0.0
 SlopeAzi         = 0.0
-nSoilLayerData   = 0
+nSoilLayerData   = {len(SOIL_DZ)}
 nSnowLayerData   = 0
 SoilAlbedo       = 0.09
 BareSoil_z0      = 0.200
@@ -652,11 +694,11 @@ CanopyDirectThroughfall = 1.00
 WindScalingFactor = 1.00
 ErosionLevel     = 0
 TimeCountDeltaHS = 0.000000
-fields           = timestamp Layer_Thick  T  Vol_Frac_I  Vol_Frac_W  Vol_Frac_V  Vol_Frac_S Rho_S Conduc_S HeatCapac_S  rg  rb  dd  sp  mk mass_hoar ne CDot metamo
+fields           = timestamp Layer_Thick  T  Vol_Frac_I  Vol_Frac_W  Vol_Frac_V  Vol_Frac_S Rho_S Conduc_S HeatCapac_S  rg  rb  dd  sp  mk mass_hoar ne CDot metamo {dsm_field}
 [DATA]
 """
 
-    Path(output_file).write_text(header, encoding="utf-8")
+    Path(output_file).write_text(header + soil, encoding="utf-8")
 
 
 def write_nlst(wd_path, params=None, step=None):
@@ -666,8 +708,11 @@ def write_nlst(wd_path, params=None, step=None):
     else:
         write_profile = False
 
+    # NIED: read back the dsm column of the restart (.sno), otherwise the soil is wrong
+    read_dsm = "TRUE" if cfg.METAMORPHISM_MODEL == "NIED" else "FALSE"
+
     # SNOWPACK tstep (min); PSUM is re-accumulated over the same period (s)
-    calc_step = getattr(cfg, "snowpack_tstep", 60)
+    calc_step = cfg.snowpack_tstep
     psum_period = int(round(calc_step * 60))
     if psum_period <= 0 or cfg.dt % psum_period != 0:
         raise Exception(
@@ -735,15 +780,25 @@ def write_nlst(wd_path, params=None, step=None):
     HEIGHT_OF_WIND_VALUE = 10.0
     ENFORCE_MEASURED_SNOW_HEIGHTS = FALSE
     SW_MODE = INCOMING
-    ATMOSPHERIC_STABILITY = MO_HOLTSLAG
+    ATMOSPHERIC_STABILITY = {cfg.ATMOSPHERIC_STABILITY}
     CANOPY = FALSE
     MEAS_TSS = FALSE
     CHANGE_BC = FALSE
-    SNP_SOIL = FALSE
+    SNP_SOIL = TRUE
+    SOIL_FLUX = TRUE
+    GEO_HEAT = 0.0
     
     [SnowpackAdvanced]
     FIXED_POSITIONS = 0.25 0.5 1.0 -0.25 -0.10
-    SNOW_EROSION = TRUE
+    SNOW_EROSION = {cfg.SNOW_EROSION}
+    HN_DENSITY_PARAMETERIZATION = {cfg.HN_DENSITY_PARAMETERIZATION}
+    VISCOSITY_MODEL = {cfg.VISCOSITY_MODEL}
+    METAMORPHISM_MODEL = {cfg.METAMORPHISM_MODEL}
+    READ_DSM = {read_dsm}
+    ALBEDO_PARAMETERIZATION = {cfg.ALBEDO_PARAMETERIZATION}
+    WATERTRANSPORTMODEL_SNOW = {cfg.WATERTRANSPORTMODEL_SNOW}
+    WATERTRANSPORTMODEL_SOIL = {cfg.WATERTRANSPORTMODEL_SOIL}
+    SOIL_EVAP_MODEL = {cfg.SOIL_EVAP_MODEL}
     COMBINE_ELEMENTS = TRUE
     REDUCE_N_ELEMENTS = TRUE
     HEIGHT_NEW_ELEM = 0.03
@@ -760,7 +815,7 @@ def write_nlst(wd_path, params=None, step=None):
 
 def read_snowpack_profile(filename, variables, rename=None):
     """
-    Lee un perfil .pro de SNOWPACK y devuelve un DataFrame.
+    Read a SNOWPACK .pro profile into a DataFrame.
 
     Parameters
     ----------
@@ -789,7 +844,7 @@ def read_snowpack_profile(filename, variables, rename=None):
         rename = {}
 
     # ------------------------------------------------------------------
-    # Leer cabecera y construir mapa código -> descripción
+    # header: map code -> description
     # ------------------------------------------------------------------
     code_to_name = {}
 
@@ -822,7 +877,7 @@ def read_snowpack_profile(filename, variables, rename=None):
             code_to_name[code] = description
 
     # ------------------------------------------------------------------
-    # Resolver las variables pedidas
+    # the requested variables
     # ------------------------------------------------------------------
     variable_codes = []
 
@@ -858,79 +913,67 @@ def read_snowpack_profile(filename, variables, rename=None):
             code_to_output_name[code] = code
 
     # ------------------------------------------------------------------
-    # Leer datos
+    # data
     # ------------------------------------------------------------------
-    rows = []
-
-    current_time = None
-    current_data = {}
+    stamps = []  # timestamp strings, parsed all at once
+    steps = []  # per timestep: {code: list of value strings}
+    columns = []  # (code, layer) in order of first appearance
+    n_seen = dict.fromkeys(variable_codes, 0)  # layers seen per code
 
     with open(filename, "r") as f:
 
-        in_data = False
+        for line in f:
+            if line.strip() == "[DATA]":
+                break
+
+        current_data = None
 
         for line in f:
-
-            line = line.strip()
-
-            if line == "[DATA]":
-                in_data = True
-                continue
-
-            if not in_data:
-                continue
-
-            parts = line.split(",")
-
+            parts = line.strip().split(",")
             code = parts[0]
 
             # Nuevo timestep
             if code == "0500":
 
-                if current_time is not None:
-                    row = {"timestamp": current_time}
-                    row.update(current_data)
-                    rows.append(row)
-
-                current_time = pd.to_datetime(
-                    parts[1],
-                    format="%d.%m.%Y %H:%M:%S",
-                )
-
+                stamps.append(parts[1])
                 current_data = {}
+                steps.append(current_data)
                 continue
 
-            if code not in variable_codes:
+            if current_data is None or code not in n_seen:
                 continue
 
             if len(parts) < 3:
                 continue
 
-            n_elems = int(parts[1])
-            values = parts[2:]
+            values = parts[2:2 + int(parts[1])]
+            current_data[code] = values
 
-            base_name = code_to_output_name[code]
+            for i in range(n_seen[code], len(values)):
+                columns.append((code, i))
+            n_seen[code] = max(n_seen[code], len(values))
 
-            for i in range(min(n_elems, len(values))):
+    # (n timesteps x n layers) array per variable, NaN where a timestep has
+    # fewer layers
+    data = {}
+    for code in variable_codes:
+        arr = np.full((len(steps), n_seen[code]), np.nan)
+        for t, step in enumerate(steps):
+            values = step.get(code)
+            if values:
+                arr[t, : len(values)] = np.asarray(values, dtype=float)
+        data[code] = arr
 
-                colname = f"{base_name}_layer{i + 1}"
-
-                try:
-                    value = float(values[i])
-                except ValueError:
-                    value = values[i]
-
-                current_data[colname] = value
-
-    # último timestep
-    if current_time is not None:
-
-        row = {"timestamp": current_time}
-        row.update(current_data)
-        rows.append(row)
-
-    df = pd.DataFrame(rows)
-    df = df.set_index("timestamp")
+    df = pd.DataFrame(
+        {
+            f"{code_to_output_name[code]}_layer{i + 1}": data[code][:, i]
+            for code, i in columns
+        },
+        index=pd.DatetimeIndex(
+            pd.to_datetime(stamps, format="%d.%m.%Y %H:%M:%S"),
+            name="timestamp",
+        ),
+    )
 
     return df
 
@@ -1042,6 +1085,30 @@ def profile_to_subdomains(
     return pd.DataFrame(outputs, index=df.index)
 
 
+def drop_soil(df, height="Dsnw", snow_only=()):
+    """
+    Remove the soil from a profile of read_snowpack_profile. Below the snow,
+    the height has n_soil + 1 values (bottom of the soil and top of each soil
+    element) and the other variables n_soil values, except the snow only
+    variables of the .pro (e.g. grain size, 0535), given in snow_only. The
+    snow layers are renumbered from 1, as without soil.
+    """
+    n_soil = len(SOIL_DZ)
+    layer_pattern = re.compile(r"(.+)_layer(\d+)$")
+    drop, rename = [], {}
+    for col in df.columns:
+        m = layer_pattern.match(col)
+        if m is None or m.group(1) in snow_only:
+            continue
+        k = int(m.group(2)) - n_soil - (m.group(1) == height)
+        if k < 1:
+            drop.append(col)
+        else:
+            rename[col] = f"{m.group(1)}_layer{k}"
+
+    return df.drop(columns=drop).rename(columns=rename)
+
+
 def model_read_output(wd_path, step, read_dump=True):
     """
     Read snowpack outputs and return it in a dataframe
@@ -1068,27 +1135,39 @@ def model_read_output(wd_path, step, read_dump=True):
             read_smet(files[0], variables=["timestamp"])["timestamp"]
         )
 
-    if cfg.post_profile:
+    # the .pro is read once, with the variables of both post_profile and
+    # run_smrt
+    pro_vars = {}
+    if cfg.post_profile or cfg.run_smrt:
+        pro_vars.update({
+            "0501": "Dsnw",  # height (cm)
+            "0502": "rhosnw",  # density (kg m-3)
+        })
+    if cfg.run_smrt:
+        pro_vars.update({
+            "0503": "Tsnow",  # Temp (C)
+            "0506": "lWE",  # liquid water content by volume (%)
+            "0535": "Rgrnm",  # optical equivalent grain size (mm)
+        })
+    if pro_vars:
 
         file_pro = list(directory.glob("*.pro"))
-        df = read_snowpack_profile(
-            file_pro[0],
-            variables=[
-                "0501",  # height (cm)
-                "0502",  # density (kg m-3)
-            ],
-            rename={
-                "0501": "Dsnw",
-                "0502": "rhosnw",
-            },
+        profile = read_snowpack_profile(
+            file_pro[0], variables=list(pro_vars), rename=pro_vars
         )
 
+    if cfg.post_profile:
+        df = profile.filter(regex=r"^(Dsnw|rhosnw)_layer")
+        df = drop_soil(df)
+
         D = df.filter(regex=r"^Dsnw_layer") / 100
-        # Espesor de cada capa
+        # thickness of each layer
         thick = D.diff(axis=1)
 
-        # La primera capa va desde el suelo
-        thick.iloc[:, 0] = D.iloc[:, 0]
+        # the first layer starts at the ground (no snow layer at all if there
+        # is no snow in the whole run, e.g. a summer window of PF/EnKF)
+        if D.shape[1] > 0:
+            thick.iloc[:, 0] = D.iloc[:, 0]
         rho = df.filter(regex=r"^rhosnw_layer")
 
         SWE = pd.DataFrame(
@@ -1102,8 +1181,11 @@ def model_read_output(wd_path, step, read_dump=True):
         domains = profile_to_subdomains(df, n_subdomains=cfg.pro_domains)
         domains = domains.drop(columns=domains.filter(regex="Dsnw").columns)
 
-        # Si no snow, SWE = 0
-        domains = domains.fillna(0)
+        # Si no snow, SWE = 0 (all the subdomains, also without snow in the
+        # whole run)
+        domains = domains.reindex(
+            columns=[f"SWE_sub{i}" for i in range(1, cfg.pro_domains + 1)]
+        ).fillna(0)
 
         state = pd.concat(
             [state.reset_index(drop=True), domains.reset_index(drop=True)],
@@ -1112,42 +1194,32 @@ def model_read_output(wd_path, step, read_dump=True):
 
     if cfg.run_smrt:
 
-        file_pro = list(directory.glob("*.pro"))
-        df = read_snowpack_profile(
-            file_pro[0],
-            variables=[
-                "0501",  # height (cm)
-                "0502",  # density (kg m-3)
-                "0503",  # Temp (C)
-                "0506",  # liquid water content by volume (%)
-                "0535",  # optical equivalent grain size (mm)
-            ],
-            rename={
-                "0501": "Dsnw",
-                "0502": "rhosnw",
-                "0503": "Tsnow",
-                "0506": "lWE",
-                "0535": "Rgrnm",
-            },
-        )
-        # Convertir unodades
+        df = profile
+        # units, all columns at once: assigning each variable splitted
+        # the DataFrame in one block per column (PerformanceWarning).
+        # variable: (factor, offset); SI: value * factor + offset
+        # !! Has to be modified if reading more variables from .pro files
+        units = {
+            "Dsnw": (1 / 100, 0.0),  # cm -> m
+            "rhosnw": (1.0, 0.0),  # kg m-3
+            "Tsnow": (1.0, 273.15),  # C -> K
+            "lWE": (1 / 100, 0.0),  # % -> fraction
+            "Rgrnm": (1 / 2000, 0.0),  # grain size (mm) -> radius (m)
+        }
 
-        cols = df.filter(like="Dsnw_layer").columns
-        df[cols] = df[cols] / 100
+        var = df.columns.str.replace(r"_layer\d+$", "", regex=True)
+        factor = np.array([units[v][0] for v in var])
+        offset = np.array([units[v][1] for v in var])
+        df = df * factor + offset
 
-        cols = df.filter(like="Tsnow_layer").columns
-        df[cols] = df[cols] + 273.15
-
-        cols = df.filter(like="Rgrnm_layer").columns
-        df[cols] = (df[cols] / 2) / 1000
-
-        cols = df.filter(like="lWE_layer").columns
-        df[cols] = df[cols] / 100
+        # temperature of the top soil element (K), for the SMRT substrate
+        df["Tsoil1"] = df[f"Tsnow_layer{len(SOIL_DZ)}"]
+        df = drop_soil(df, snow_only=("Rgrnm",))
 
         state = pd.concat(
             [state.reset_index(drop=True), df.reset_index(drop=True)], axis=1
         )
-    # Hay que  quitar la fila de solape en las siguientes simulaciones
+    # after the first window, drop the overlapping first row
     if step > 0:
         state = state.iloc[1:]
     # add optional variables
@@ -1202,154 +1274,6 @@ def write_dump(dump, wd_path):
         f.writelines(dump)
 
 
-def storeDA(
-    Result_df, step_results, observations_sbst, error_sbst, time_dict, step
-):
-
-    vars_to_perturbate = cfg.vars_to_perturbate
-    var_to_assim = cfg.var_to_assim
-    error_names = cfg.obs_error_var_names
-
-    rowIndex = Result_df.index[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ]
-
-    if len(var_to_assim) > 1:
-        for i, var in enumerate(var_to_assim):
-            Result_df.loc[rowIndex, var] = observations_sbst[:, i]
-            Result_df.loc[rowIndex, error_names[i]] = error_sbst[:, i]
-    else:
-        var = var_to_assim[0]
-        Result_df.loc[rowIndex, var] = observations_sbst
-        Result_df.loc[rowIndex, error_names] = error_sbst
-
-    # Add perturbation parameters to Results
-    for var_p in vars_to_perturbate:
-        Result_df.loc[rowIndex, var_p + "_noise_mean"] = step_results[
-            var_p + "_noise_mean"
-        ]
-        Result_df.loc[rowIndex, var_p + "_noise_sd"] = step_results[
-            var_p + "_noise_sd"
-        ]
-
-
-def storeOL(OL_FSM, Ensemble, observations_sbst, time_dict, step):
-
-    ol_data = Ensemble.origin_state.copy()
-
-    # TODO: modify directly FSM code to not to output time id's
-
-    # Store colums
-    for n, name_col in enumerate(ol_data.columns):
-        OL_FSM[name_col] = ol_data.iloc[:, [n]].to_numpy()
-
-
-def store_sim(
-    sim_stat, Ensemble, time_dict, step, MCMC=False, save_prior=False
-):
-
-    if MCMC:
-        list_state = copy.deepcopy(Ensemble.state_members_mcmc)
-    else:
-        list_state = copy.deepcopy(Ensemble.state_membres)
-    # remove time ids fomr FSM output
-    # TODO: modify directly FSM code to not to output time id's
-
-    rowIndex = sim_stat["mean"].index[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ]
-
-    if save_prior:
-        pesos = np.ones_like(Ensemble.wgth)
-    else:
-        pesos = Ensemble.wgth
-
-    for n, name_col in enumerate(list(list_state[0].columns)):
-
-        # create matrix of colums
-        col_arr = [
-            list_state[x].iloc[:, n].to_numpy() for x in range(len(list_state))
-        ]
-        col_arr = np.vstack(col_arr)
-
-        d1 = DescrStatsW(col_arr, weights=pesos)
-
-        if len(sim_stat.keys()) == 2:  # Mean, Std
-
-            sim_stat["mean"].loc[rowIndex, name_col] = d1.mean
-            sim_stat["std"].loc[rowIndex, name_col] = d1.std
-        else:
-            perc = ifn.weighted_quantile(
-                col_arr, pesos, [0, 0.25, 0.5, 0.75, 1]
-            )
-            sim_stat["min"].loc[rowIndex, name_col] = perc[0, :]
-            sim_stat["Q1"].loc[rowIndex, name_col] = perc[1, :]
-            sim_stat["median"].loc[rowIndex, name_col] = perc[2, :]
-            sim_stat["Q3"].loc[rowIndex, name_col] = perc[3, :]
-            sim_stat["max"].loc[rowIndex, name_col] = perc[4, :]
-            sim_stat["mean"].loc[rowIndex, name_col] = d1.mean
-            sim_stat["std"].loc[rowIndex, name_col] = d1.std
-    return sim_stat
-
-
-def init_result(del_t, DA=False, OL=False):
-
-    if DA:
-        # Concatenate
-        col_names = ["Date"]
-
-        # Create results dataframe
-        Results = pd.DataFrame(
-            np.nan, index=range(len(del_t)), columns=col_names
-        )
-
-        Results["Date"] = [x.strftime("%d/%m/%Y-%H:%M") for x in del_t]
-        return Results
-
-    else:
-
-        # Create results dataframe
-        Results = pd.DataFrame(
-            np.nan, index=range(len(del_t)), columns=model_columns
-        )
-
-        Results["Date"] = [x.strftime("%d/%m/%Y-%H:%M") for x in del_t]
-        # Reordenar las columnas para que 'Date' sea la primera
-        cols = ["Date"] + [col for col in Results if col != "Date"]
-        Results = Results[cols]
-
-        if cfg.write_stat_full:
-            stat_name_list = [
-                "min",
-                "max",
-                "Q1",
-                "Q3",
-                "median",
-                "mean",
-                "std",
-            ]
-        else:
-            stat_name_list = ["mean", "std"]
-
-        sim_stat = {key: Results.copy() for key in stat_name_list}
-
-        if OL:
-            return sim_stat["mean"]
-
-        return sim_stat
-
-
-def get_var_state_position(var):
-
-    state_columns = model_columns
-
-    return state_columns.index(var)
-
-
 def get_last_date_smet(filename):
     with open(filename, "rb") as f:
         f.seek(0, 2)  # final del archivo
@@ -1400,7 +1324,7 @@ def model_run(wd_path):
                 "-e",
                 end_date.strftime("%Y-%m-%dT%H:%M"),
             ],
-            cwd=wd_path,  # <-- directorio de trabajo
+            cwd=wd_path,  # working directory
             capture_output=True,
             text=True,
             check=True,

@@ -19,13 +19,11 @@ import constants as cnt
 import modules.met_tools as met
 import secrets
 import time
-import copy
 import pdcast as pdc
 import warnings
 import numpy as np
 import netCDF4 as nc
 import modules.internal_fns as ifn
-from statsmodels.stats.weightstats import DescrStatsW
 
 if cfg.run_smrt:
     import modules.FSM2SMRT as smrt
@@ -41,43 +39,16 @@ model_columns = [
     "LE",
 ]
 
+# Columns of out_stat.dat (FSM2_OUTPUT.F90), see model_read_output
+STAT_COLUMNS = list(model_columns)
 if cfg.run_smrt:
-    model_columns.extend(
-        [
-            "Rgrn1",
-            "Rgrn2",
-            "Rgrn3",
-            "Tsoil1",
-            "Tsoil2",
-            "Tsoil3",
-            "Tsoil4",
-            "Tsnow1",
-            "Tsnow2",
-            "Tsnow3",
-            "Vsmc1",
-            "Vsmc2",
-            "Vsmc3",
-            "Vsmc4",
-            "Dsnw1",
-            "Dsnw2",
-            "Dsnw3",
-            "Sice1",
-            "Sice2",
-            "Sice3",
-            "Sliq1",
-            "Sliq2",
-            "Sliq3",
-        ]
-    )
-
-    model_columns.extend(smrt.return_col_names())
+    STAT_COLUMNS.extend(smrt.layer_columns())  # per layer, for SMRT
+    model_columns = list(STAT_COLUMNS) + smrt.return_col_names()
 
 if cfg.DAsord:
     model_columns.extend(cfg.DAord_names)
 
 model_columns = tuple(model_columns)
-# TODO: create a smarter function that changes the compilation of FSM and
-# pd colum names dynamically to reduce/increase the model outputs.
 
 
 def model_copy(y_id, x_id):
@@ -110,8 +81,10 @@ def model_copy(y_id, x_id):
         )
     else:
         token = secrets.token_urlsafe(16)  # safe path to run multiple sesions
+        # absolute: the model is run with cwd = final_directory
         final_directory = os.path.join(
-            to_directory, token, (str(y_id) + "_" + str(x_id) + "_FSM")
+            os.path.abspath(to_directory), token,
+            (str(y_id) + "_" + str(x_id) + "_FSM")
         )
     if os.path.exists(final_directory):
         shutil.rmtree(final_directory, ignore_errors=True)
@@ -454,8 +427,15 @@ def model_compile():
     # Forze executable permision
     os.chmod(compile_path, 509)
 
-    bash_command = "cd " + fsm_path + " && " + "./compil.sh"
-    subprocess.call(bash_command, shell=True)
+    # Without a shell: fsm_src_path may have spaces
+    subprocess.call(["./compil.sh"], cwd=fsm_path)
+
+    # Otherwise MuSA goes on and fails later when running FSM2
+    if not os.path.isfile(bin_name):
+        raise Exception(
+            "FSM2 compilation failed, see the messages above (is gfortran "
+            "installed?)"
+        )
 
 
 def model_compile_HPC(HPC_task_id):
@@ -469,12 +449,14 @@ def model_compile_HPC(HPC_task_id):
     if HPC_task_id == 0:
         model_compile()
     else:
-        while True:
-            if os.path.isfile(file_name):
-                time.sleep(5)
-                break
-            else:
-                time.sleep(5)
+        # If task 0 fails (e.g. FSM2 does not compile), it leaves a mark
+        # (main.py) and this task stops instead of waiting forever
+        import modules.spatialMuSA as spM
+
+        while not os.path.isfile(file_name):
+            spM.check_failed_tasks()
+            time.sleep(5)
+        time.sleep(5)
 
 
 def model_run(fsm_path):
@@ -533,58 +515,10 @@ def model_read_output(fsm_path, step, read_dump=True):
         Location of FSM outputs
 
     """
-    # HACK: column/index names and number of columns/index are hardcoded here
-    # Potential incompatibility in future versions of FSM.
-    #  engine="pyarrow", do not waork with spaces, come back to this.
     state_dir = os.path.join(fsm_path, "out_stat.dat")
 
-    if cfg.run_smrt:
-        dt = np.dtype(
-            [
-                ("snd", "float32"),
-                ("SWE", "float32"),
-                ("Tsrf", "float32"),
-                ("fSCA", "float32"),
-                ("alb", "float32"),
-                ("H", "float32"),
-                ("LE", "float32"),
-                ("Rgrn1", "float32"),
-                ("Rgrn2", "float32"),
-                ("Rgrn3", "float32"),
-                ("Tsoil1", "float32"),
-                ("Tsoil2", "float32"),
-                ("Tsoil3", "float32"),
-                ("Tsoil4", "float32"),
-                ("Tsnow1", "float32"),
-                ("Tsnow2", "float32"),
-                ("Tsnow3", "float32"),
-                ("Vsmc1", "float32"),
-                ("Vsmc2", "float32"),
-                ("Vsmc3", "float32"),
-                ("Vsmc4", "float32"),
-                ("Dsnw1", "float32"),
-                ("Dsnw2", "float32"),
-                ("Dsnw3", "float32"),
-                ("Sice1", "float32"),
-                ("Sice2", "float32"),
-                ("Sice3", "float32"),
-                ("Sliq1", "float32"),
-                ("Sliq2", "float32"),
-                ("Sliq3", "float32"),
-            ]
-        )
-    else:
-        dt = np.dtype(
-            [
-                ("snd", "float32"),
-                ("SWE", "float32"),
-                ("Tsrf", "float32"),
-                ("fSCA", "float32"),
-                ("alb", "float32"),
-                ("H", "float32"),
-                ("LE", "float32"),
-            ]
-        )
+    # one float32 per column and timestep (FSM2_OUTPUT.F90)
+    dt = np.dtype([(name, "float32") for name in STAT_COLUMNS])
 
     data = np.fromfile(state_dir, dtype=dt)
     state = pd.DataFrame(data)
@@ -618,16 +552,21 @@ def model_read_output(fsm_path, step, read_dump=True):
 
     if read_dump:
         dump_dir = os.path.join(fsm_path, "out_dump")
+        # one column per layer: 4 soil layers and len(Dzsnow) snow layers
         dump = pd.read_csv(
-            dump_dir, header=None, sep="\\s+", names=list(range(4))
+            dump_dir,
+            header=None,
+            sep="\\s+",
+            names=list(range(max(4, len(cfg.Dzsnow)))),
         )
+        # rows in the order of FSM2.F90 (write(udmp,*) at the end of the run)
         dump.index = [
-            "Nsnow",
             "albs",
             "Dsnw",
+            "Nsnow",
             "Qcan",
             "Rgrn",
-            "Slice",
+            "Sice",
             "Sliq",
             "Sveg",
             "Tcan",
@@ -786,153 +725,6 @@ def write_dump(dump, fsm_path):
     )
 
 
-def get_var_state_position(var):
-
-    state_columns = model_columns
-
-    return state_columns.index(var)
-
-
-def storeDA(
-    Result_df, step_results, observations_sbst, error_sbst, time_dict, step
-):
-
-    vars_to_perturbate = cfg.vars_to_perturbate
-    var_to_assim = cfg.var_to_assim
-    error_names = cfg.obs_error_var_names
-
-    rowIndex = Result_df.index[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ]
-
-    if len(var_to_assim) > 1:
-        for i, var in enumerate(var_to_assim):
-            Result_df.loc[rowIndex, var] = observations_sbst[:, i]
-            Result_df.loc[rowIndex, error_names[i]] = error_sbst[:, i]
-    else:
-        var = var_to_assim[0]
-        Result_df.loc[rowIndex, var] = observations_sbst
-        Result_df.loc[rowIndex, error_names] = error_sbst
-
-    # Add perturbation parameters to Results
-    for var_p in vars_to_perturbate:
-        Result_df.loc[rowIndex, var_p + "_noise_mean"] = step_results[
-            var_p + "_noise_mean"
-        ]
-        Result_df.loc[rowIndex, var_p + "_noise_sd"] = step_results[
-            var_p + "_noise_sd"
-        ]
-
-
-def storeOL(OL_FSM, Ensemble, observations_sbst, time_dict, step):
-
-    ol_data = Ensemble.origin_state.copy()
-
-    # TODO: modify directly FSM code to not to output time id's
-
-    # Store colums
-    for n, name_col in enumerate(ol_data.columns):
-        OL_FSM[name_col] = ol_data.iloc[:, [n]].to_numpy()
-
-
-def store_sim(
-    sim_stat, Ensemble, time_dict, step, MCMC=False, save_prior=False
-):
-
-    if MCMC:
-        list_state = copy.deepcopy(Ensemble.state_members_mcmc)
-    else:
-        list_state = copy.deepcopy(Ensemble.state_membres)
-    # remove time ids fomr FSM output
-    # TODO: modify directly FSM code to not to output time id's
-
-    rowIndex = sim_stat["mean"].index[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ]
-
-    if save_prior:
-        pesos = np.ones_like(Ensemble.wgth)
-    else:
-        pesos = Ensemble.wgth
-
-    for n, name_col in enumerate(list(list_state[0].columns)):
-
-        # create matrix of colums
-        col_arr = [
-            list_state[x].iloc[:, n].to_numpy() for x in range(len(list_state))
-        ]
-        col_arr = np.vstack(col_arr)
-
-        d1 = DescrStatsW(col_arr, weights=pesos)
-
-        if len(sim_stat.keys()) == 2:  # Mean, Std
-            sim_stat["mean"].loc[rowIndex, name_col] = d1.mean
-            sim_stat["std"].loc[rowIndex, name_col] = d1.std
-        else:
-            perc = ifn.weighted_quantile(
-                col_arr, pesos, [0, 0.25, 0.5, 0.75, 1]
-            )
-            sim_stat["min"].loc[rowIndex, name_col] = perc[0, :]
-            sim_stat["Q1"].loc[rowIndex, name_col] = perc[1, :]
-            sim_stat["median"].loc[rowIndex, name_col] = perc[2, :]
-            sim_stat["Q3"].loc[rowIndex, name_col] = perc[3, :]
-            sim_stat["max"].loc[rowIndex, name_col] = perc[4, :]
-            sim_stat["mean"].loc[rowIndex, name_col] = d1.mean
-            sim_stat["std"].loc[rowIndex, name_col] = d1.std
-    return sim_stat
-
-
-def init_result(del_t, DA=False, OL=False):
-
-    if DA:
-        # Concatenate
-        col_names = ["Date"]
-
-        # Create results dataframe
-        Results = pd.DataFrame(
-            np.nan, index=range(len(del_t)), columns=col_names
-        )
-
-        Results["Date"] = [x.strftime("%d/%m/%Y-%H:%M") for x in del_t]
-        return Results
-
-    else:
-
-        # Create results dataframe
-        Results = pd.DataFrame(
-            np.nan, index=range(len(del_t)), columns=model_columns
-        )
-
-        Results["Date"] = [x.strftime("%d/%m/%Y-%H:%M") for x in del_t]
-        # Reordenar las columnas para que 'Date' sea la primera
-        cols = ["Date"] + [col for col in Results if col != "Date"]
-        Results = Results[cols]
-
-        if cfg.write_stat_full:
-            stat_name_list = [
-                "min",
-                "max",
-                "Q1",
-                "Q3",
-                "median",
-                "mean",
-                "std",
-            ]
-        else:
-            stat_name_list = ["mean", "std"]
-
-        sim_stat = {key: Results.copy() for key in stat_name_list}
-
-        if OL:
-            return sim_stat["mean"]
-
-        return sim_stat
-
-
 def forcing_table(lat_idx, lon_idx, step=0):
 
     nc_forcing_path = cfg.nc_forcing_path
@@ -947,15 +739,10 @@ def forcing_table(lat_idx, lon_idx, step=0):
         intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
     )
 
-    # try to read the forcing from a dumped file
-    if os.path.exists(final_directory) and (
-        cfg.restart_forcing
-        or (cfg.implementation == "Spatial_propagation" and step != 0)
-    ):
-
-        forcing_df = ifn.io_read(final_directory)
-
-    else:
+    # forcing already read (restart_forcing, or a previous window of this
+    # Spatial_propagation run)
+    forcing_df = ifn.read_intermediate_forcing(final_directory, step)
+    if forcing_df is None:
 
         # Open each forcing file once and extract every variable needed by
         # this model, instead of one full pass over the files per variable.
@@ -1566,12 +1353,10 @@ def forcing_table(lat_idx, lon_idx, step=0):
 
         forcing_df = unit_conversion(forcing_df)
 
-        if len(del_t) != len(forcing_df.index):
-            raise Exception("date_end - date_ini longuer than forcing")
+        ifn.check_forcing_period(len(forcing_df.index), del_t)
 
         # write intermediate file to avoid re-reading the nc files
-        if cfg.save_int_forcing:
-            ifn.io_write(final_directory, forcing_df)
+        ifn.write_intermediate_forcing(final_directory, forcing_df)
 
     return forcing_df
 

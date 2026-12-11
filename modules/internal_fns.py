@@ -7,7 +7,8 @@ assimilation functions.
 Author: Esteban Alonso González - alonsoe@ipe.csic.es
 """
 
-from multiprocessing import TimeoutError
+from concurrent.futures import ProcessPoolExecutor, TimeoutError
+from concurrent.futures.process import BrokenProcessPool
 import glob
 import os
 import sys
@@ -19,18 +20,9 @@ import multiprocessing as mp
 import pandas as pd
 import config as cfg
 
-if cfg.numerical_model == "FSM2":
-    import modules.fsm_tools as model
-elif cfg.numerical_model == "FSM2mem":
-    import modules.fsm2_mem_tools as model
-elif cfg.numerical_model == "dIm":
-    import modules.dIm_tools as model
-elif cfg.numerical_model == "snow17":
-    import modules.snow17_tools as model
-elif cfg.numerical_model == "SNOWPACK":
-    import modules.snowpack_tools as model
-else:
-    raise Exception("Model not implemented")
+from modules.models import import_model, import_smrt
+
+model = import_model()
 import pickle
 import blosc
 import warnings
@@ -51,12 +43,12 @@ def pre_cheks():
     """
     if (
         cfg.implementation == "Spatial_propagation"
-        and cfg.da_algorithm == "ES"
+        and cfg.da_algorithm in ("ES", "EnKF")
         and cfg.max_iterations != 1
     ):
         raise Exception(
             "Spatial_propagation runs max_iterations iterations: set "
-            "max_iterations = 1 for ES (or use IES)"
+            "max_iterations = 1 for ES and EnKF (or use IES and IEnKF)"
         )
 
     if cfg.implementation == "Spatial_propagation" and (
@@ -78,6 +70,12 @@ def pre_cheks():
     if cfg.timeout and cfg.MPI:
         warnings.warn("timeout is ignored with MPI")
 
+    if cfg.ensemble_members < 2 and cfg.da_algorithm != "deterministic_OL":
+        raise Exception(
+            "ensemble_members must be at least 2: one member has no "
+            "ensemble spread to assimilate the observations"
+        )
+
     if cfg.parallelization == "HPC.array" and cfg.numerical_model == "FSM2":
         fsm_filename = model.model_binary_path()
         if os.path.isfile(fsm_filename):
@@ -91,13 +89,31 @@ def pre_cheks():
         raise Exception("write_stat_daily and restart_run cannot be activated \
                 simultaneously. To be implemented.")
     if (
-        cfg.da_algorithm not in ["ES", "IES"]
+        cfg.da_algorithm not in ["ES", "IES", "EnKF", "IEnKF"]
         and cfg.implementation == "Spatial_propagation"
     ):
-        raise Exception("Spatial_propagation needs ES/IES methods")
+        raise Exception("Spatial_propagation needs ES/IES or EnKF/IEnKF")
+
+    if cfg.implementation == "Spatial_propagation":
+        empty = len(get_dates_obs()) - len(domain_obs_dates())
+        if empty:
+            warnings.warn(
+                "{} dates of dates_obs without observations in the domain "
+                "are ignored (they do not cut the DA windows)".format(empty)
+            )
 
     if cfg.spatial_in_mem and cfg.parallelization == "HPC.array":
         raise Exception("spatial_in_mem not compatible with HPC.array")
+
+    if (
+        cfg.spatial_in_mem
+        and cfg.restart_run
+        and cfg.implementation == "Spatial_propagation"
+    ):
+        raise Exception(
+            "restart_run needs spatial_in_mem = False: the ensembles of the "
+            "previous windows were only kept in memory"
+        )
 
     if len(cfg.obs_error_var_names) < len(cfg.var_to_assim):
         raise Exception(
@@ -119,7 +135,29 @@ def pre_cheks():
             "for all of them)"
         )
 
-    missing = [v for v in cfg.var_to_assim if v not in model.model_columns]
+    # Otherwise every cell fails the update ("Cell not updated") and the run
+    # ends with the prior
+    if cfg.implementation == "Spatial_propagation" and (
+        isinstance(cfg.var_to_prop, str)
+        or any(v not in cfg.var_to_assim for v in cfg.var_to_prop)
+    ):
+        raise Exception(
+            "var_to_prop must be a list with variables of var_to_assim "
+            "({}), not {!r}".format(cfg.var_to_assim, cfg.var_to_prop)
+        )
+
+    if cfg.numerical_model == "SNOWPACK":
+        soil_t0 = cfg.SOIL_T0
+        if soil_t0 != "MAAT" and (
+            isinstance(soil_t0, bool)
+            or not isinstance(soil_t0, (int, float))
+            or not 200 < soil_t0 < 320
+        ):
+            raise Exception(
+                'SOIL_T0 must be a temperature in K (e.g. 273.15) or "MAAT"'
+            )
+
+    missing =[v for v in cfg.var_to_assim if v not in model.model_columns]
     if missing:
         raise Exception(
             "{} not simulated by {}, var_to_assim from {}".format(
@@ -127,25 +165,87 @@ def pre_cheks():
             )
         )
 
+    # An observation before date_ini would silently go to the first timestep
+    # (and one after date_end gives an IndexError)
+    date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
+    date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
+    outside = [d for d in get_dates_obs() if not date_ini <= d <= date_end]
+    if outside:
+        raise Exception(
+            "{} dates_obs out of date_ini - date_end (first: {}). Remove "
+            "them and their observation files".format(len(outside), outside[0])
+        )
+
+    # An observation between two timesteps goes to the next one
+    timesteps = set(generate_dates(date_ini, date_end))
+    off_grid = [d for d in get_dates_obs() if d not in timesteps]
+    if off_grid:
+        warnings.warn(
+            "{} dates_obs are not timesteps of the simulation (date_ini + "
+            "n * dt; first: {}); they are assimilated at the next "
+            "timestep".format(len(off_grid), off_grid[0])
+        )
+
+    # Two dates in the same timestep: obs_array keeps only the last one
+    del_t = generate_dates(date_ini, date_end)
+    steps, counts = np.unique(
+        np.searchsorted(del_t, get_dates_obs()), return_counts=True
+    )
+    if (counts > 1).any():
+        raise Exception(
+            "{} timesteps get more than one date of dates_obs (first: {}): "
+            "only the observation file of the last one would be used. Remove "
+            "the repeated dates and their files".format(
+                (counts > 1).sum(), del_t[steps[counts > 1][0]]
+            )
+        )
+
+    check_obs_times()
+
+    # dIm and snow17 have no SMRT coupling: run_smrt was silently ignored
+    if cfg.run_smrt and import_smrt() is None:
+        raise Exception(
+            "run_smrt is available with FSM2, FSM2mem and SNOWPACK, not with "
+            + cfg.numerical_model
+        )
+
+    smrt_hour = getattr(cfg, "SMRT_daily_hour", None)
+    if smrt_hour is not None:
+        if cfg.da_algorithm != "deterministic_OL":
+            raise Exception(
+                "SMRT_daily_hour is only available with deterministic_OL"
+            )
+        if isinstance(smrt_hour, bool) or smrt_hour not in range(24):
+            raise Exception(
+                "SMRT_daily_hour must be an hour of the day, 0 to 23, or None"
+            )
+        if not cfg.run_smrt:
+            warnings.warn("SMRT_daily_hour is ignored with run_smrt=False")
+
+    # Perturbations that do not fit constants.py (nonsense forcing)
+    import modules.met_tools as met
+
+    for message in met.check_perturbation_strategies():
+        warnings.warn(message)
+
 
 def last_line(filename):
     with open(filename, "r") as file:
-        lineas = file.readlines()
-        if lineas:
-            return lineas[-1]
+        lines = file.readlines()
+        if lines:
+            return lines[-1]
         else:
             return None
 
 
 def return_step_j(logfile):
     try:
-        # Leer la última línea
-        ultima_linea = last_line(logfile)
+        # last line of the log
+        last = last_line(logfile)
 
-        # Si la última línea existe, extraer los valores de step y j
-        if ultima_linea:
-            # Usar una expresión regular para extraer los valores
-            match = re.search(r"step:\s*(\d+)\s*-\s*j:\s*(\d+)", ultima_linea)
+        # step and j of the last line, if any
+        if last:
+            match = re.search(r"step:\s*(\d+)\s*-\s*j:\s*(\d+)", last)
             if match:
                 step = int(match.group(1))
                 j = int(match.group(2))
@@ -226,9 +326,9 @@ def change_chunk_size_nccopy(input_file):
 
 def io_write(filename_or_obj, obj=None, codec="lz4", clevel=3, in_mem=False):
     """
-    Serializa y comprime un objeto con pickle+blosc.
-    Si in_mem=True, devuelve un buffer de bytes.
-    Si in_mem=False, escribe a un archivo.
+    Serialize and compress an object with pickle + blosc.
+    in_mem=True: returns the bytes.
+    in_mem=False: writes the file filename_or_obj.
     """
     pickled = pickle.dumps(
         filename_or_obj if in_mem else obj, protocol=pickle.HIGHEST_PROTOCOL
@@ -239,15 +339,19 @@ def io_write(filename_or_obj, obj=None, codec="lz4", clevel=3, in_mem=False):
     if in_mem:
         return compressed
     else:
-        with open(filename_or_obj, "wb") as f:
+        # Written under another name and renamed when complete: the HPC.array
+        # tasks that count the files, and restart_run, never see half a file
+        tmp_name = "{}.{}.tmp".format(filename_or_obj, os.getpid())
+        with open(tmp_name, "wb") as f:
             f.write(compressed)
+        os.replace(tmp_name, filename_or_obj)
 
 
 def io_read(source, in_mem=False):
     """
-    Lee un objeto serializado con io_write.
-    Si in_mem=True, 'source' debe ser un buffer de bytes.
-    Si in_mem=False, 'source' es el filename.
+    Read an object written by io_write.
+    in_mem=True: source are the bytes.
+    in_mem=False: source is the file name.
     """
     if in_mem:
         compressed = source
@@ -338,99 +442,172 @@ def chunker(seq, size):
     return [seq[i : i + size] for i in range(0, len(seq), size)]
 
 
-def pool_wrap(func, inputs, nprocess, timeout=None):
+def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
     """
-    Ejecuta `func` en paralelo con starmap.
-    `inputs` = lista de tuplas.
-    Devuelve la lista de resultados de func().
+    Run func in parallel with starmap.
+    inputs: list of tuples (the arguments of each call).
+    Returns the list of results of func.
     """
+    # Cells per task as the default of starmap (4 tasks per process).
+    # With multiprocessing each process gets them consecutive (the order
+    # of expand_grid), so it reads their forcing in one pass. HPC.array
+    # tasks get every n-th cell: one cell per pass, as before. Arguments
+    # shared by all the cells (e.g. the ensembles with spatial_in_mem) are
+    # sent once per task, not once per cell.
+    chunksize = max(1, -(-len(inputs) // (tasks_per_process * nprocess)))
+    block = chunksize if cfg.parallelization == "multiprocessing" else 1
+    initargs = (block, os.environ.get("MUSA_RUN_ID"))
+
     if cfg.MPI:
-        with MPIPoolExecutor() as pool:
-            return pool.starmap(func, inputs, timeout=timeout)
-
-    else:
-        # Cells per task as the default of starmap (4 tasks per process).
-        # With multiprocessing each process gets them consecutive (the order
-        # of expand_grid), so it reads their forcing in one pass. HPC.array
-        # tasks get every n-th cell: one cell per pass, as before.
-        chunksize = max(1, -(-len(inputs) // (4 * nprocess)))
-        block = chunksize if cfg.parallelization == "multiprocessing" else 1
-        with mp.Pool(
-            processes=nprocess,
-            initializer=set_forcing_block,
-            initargs=(block,),
+        with MPIPoolExecutor(
+            initializer=set_forcing_block, initargs=initargs
         ) as pool:
-            async_result = pool.starmap_async(
-                func, inputs, chunksize=chunksize
+            # list: get the results here, so that an error in a worker stops
+            # MuSA as with multiprocessing (nobody reads a lazy iterator
+            # when in_mem = False, and its errors were lost). No timeout:
+            # it is ignored with MPI (see pre_cheks), the pool cannot kill
+            # its workers
+            return list(pool.starmap(func, inputs, chunksize=chunksize))
+
+    # ProcessPoolExecutor instead of multiprocessing.Pool: if a worker dies
+    # (e.g. killed when out of memory, or a crash in compiled code) the Pool
+    # waits forever, the executor raises BrokenProcessPool
+    executor = ProcessPoolExecutor(
+        # Windows supports at most 61 workers
+        max_workers=min(nprocess, 61) if os.name == "nt" else nprocess,
+        mp_context=mp.get_context(),  # spawn, see main.py
+        initializer=set_forcing_block,
+        initargs=initargs,
+    )
+    try:
+        # timeout: for the whole chunk, from now
+        results = list(
+            executor.map(
+                func, *zip(*inputs), timeout=timeout, chunksize=chunksize
             )
-            try:
-                return async_result.get(timeout=timeout)
+        )
+    except BrokenProcessPool as error:
+        _stop_executor(executor)
+        raise Exception(
+            "A worker process of the pool died (e.g. out of memory or a "
+            "crash of the model); see the messages above"
+        ) from error
+    except BaseException:  # errors in func, timeout, Ctrl+C
+        _stop_executor(executor)
+        raise
+    executor.shutdown(wait=True)
+    return results
 
-            except TimeoutError:
-                pool.terminate()
-                pool.join()
-                gc.collect()
-                raise
 
-            except Exception:
-                pool.terminate()
-                pool.join()
-                gc.collect()
-                raise
+class CellTask:
+    """
+    func of a cell (its first two arguments are lat_idx, lon_idx). An error
+    in a worker gets a note with the cell, shown in the traceback: with
+    thousands of cells there was no way to know which one failed.
+    """
+
+    def __init__(self, func):
+        self.func = func
+
+    def __call__(self, *args):
+        try:
+            return self.func(*args)
+        except Exception as error:
+            if hasattr(error, "add_note"):  # Python >= 3.11
+                error.add_note(
+                    "MuSA cell: lat_idx = {}, lon_idx = {}".format(
+                        args[0], args[1]
+                    )
+                )
+            raise
+
+
+def _stop_executor(executor):
+    """Stop a ProcessPoolExecutor without waiting for its running tasks."""
+    if hasattr(executor, "terminate_workers"):  # Python >= 3.14
+        executor.terminate_workers()
+    else:
+        for process in list(executor._processes.values()):
+            process.terminate()
+        executor.shutdown(wait=True, cancel_futures=True)
+    gc.collect()
 
 
 def safe_pool(func, inputs, nprocess, in_mem=False):
     """
-    Ejecuta func en paralelo por chunks.
-    Si in_mem=True → devuelve un diccionario con los resultados acumulados.
-    Si in_mem=False → no devuelve nada (comportamiento original).
+    Run func in parallel, in chunks of cells_per_process * nprocess cells.
+    in_mem=True: returns a dict with the results of all the chunks.
+    in_mem=False: returns None (the results are files).
 
-    inputs debe ser una lista de listas:
+    inputs is a list of lists, one per argument of func:
         inputs = [arg1_list, arg2_list, ...]
     """
-    # Normaliza inputs para evitar problemas con iteradores
+    # lists, not iterators (they are sliced below)
     inputs = [list(arg) for arg in inputs]
+
+    # the first two arguments are the cell (lat_idx, lon_idx): say which
+    # one failed
+    func = CellTask(func)
 
     cells_per_process = cfg.cells_per_process or 1
     timeout = cfg.timeout
 
     ncellsmax = cells_per_process * nprocess
 
-    # chunk por cada argumento independiente
+    # chunks of every argument
     inputs_chunks = [chunker(arg, ncellsmax) for arg in inputs]
     nchunks = len(inputs_chunks[0])
 
-    # Diccionario acumulado en memoria si se solicita
     results_dict = {} if in_mem else None
+
+    # In memory, every task gets the ensembles of all the cells (one of the
+    # arguments): one task per process sends them nprocess times per chunk
+    # instead of 4 * nprocess. The results do not depend on the tasks.
+    tasks_per_process = 1 if in_mem else 4
 
     for chunk_id in range(nchunks):
 
-        # Extrae el chunk de cada argumento
+        # tuples of arguments for starmap
         chunk_args = [arg_chunks[chunk_id] for arg_chunks in inputs_chunks]
-
-        # Empaqueta en lista de tuplas para starmap
         chunk_input = list(zip(*chunk_args))
 
-        # Retry loop en caso de freeze
+        # Retry if the pool freezes.
+        # timeout is for the whole chunk, not per cell: a chunk that times
+        # out again and again is not frozen, it needs more time. Give up
+        # then instead of restarting it forever
+        max_attempts = 3
+        attempt = 0
         while True:
             try:
-                # Ejecuta el pool y recoge resultados
                 results = pool_wrap(
-                    func, chunk_input, nprocess, timeout=timeout
+                    func,
+                    chunk_input,
+                    nprocess,
+                    timeout=timeout,
+                    tasks_per_process=tasks_per_process,
                 )
 
-                # Si hay que acumular resultados en memoria
                 if in_mem:
                     for r in results:
                         if isinstance(r, dict):
                             results_dict.update(r)
                         else:
-                            # si no es dict, generamos clave automáticamente
+                            # not a dict: key by position
                             results_dict[len(results_dict)] = r
 
-                break  # chunk completado → siguiente chunk
+                break  # chunk done, next one
 
             except TimeoutError:
+                attempt = attempt + 1
+                if attempt >= max_attempts:
+                    raise Exception(
+                        "Chunk {} ({} cells) did not finish in timeout = {} "
+                        "s, {} times in a row. timeout is the maximum time "
+                        "of a whole chunk of cells_per_process * nprocess "
+                        "cells: increase it or set timeout = None".format(
+                            chunk_id, len(chunk_input), timeout, max_attempts
+                        )
+                    )
                 print("Pool frozen. Restarting chunk", chunk_id)
                 time.sleep(2)
                 continue
@@ -468,6 +645,54 @@ def get_dates_obs():
     return dates_obs
 
 
+def check_obs_times():
+    """
+    The observation files go to dates_obs in alphabetical order. If they have
+    a time variable, warn when one of them is nearer another date of dates_obs
+    than its own (e.g. a renamed file shifts the observations).
+    """
+    files = sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc")))
+    times, names = [], []
+    for ncfile in files:
+        with nc.Dataset(ncfile) as ds:
+            time_var = ds.variables.get("time")
+            if time_var is None or not hasattr(time_var, "units"):
+                return  # files without time: nothing to compare
+            times.extend(
+                nc.num2date(
+                    time_var[:],
+                    time_var.units,
+                    getattr(time_var, "calendar", "standard"),
+                    only_use_cftime_datetimes=False,
+                    only_use_python_datetimes=True,
+                )
+            )
+            names.extend([os.path.basename(ncfile)] * len(time_var))
+
+    dates = get_dates_obs()
+    if not times or len(times) != len(dates):
+        return  # obs_array stops with another number of observations
+
+    times = np.array(times, dtype="datetime64[s]")
+    dates = np.array(dates, dtype="datetime64[s]")
+    gap = np.abs(times - dates)
+    # dates_obs are sorted: a nearer date is the previous or the next one
+    wrong = np.zeros(len(dates), dtype=bool)
+    wrong[1:] |= np.abs(times[1:] - dates[:-1]) < gap[1:]
+    wrong[:-1] |= np.abs(times[:-1] - dates[1:]) < gap[:-1]
+    if wrong.any():
+        k = np.flatnonzero(wrong)[0]
+        warnings.warn(
+            "The observation files go to dates_obs in alphabetical order, "
+            "and {} of them have a time nearer another date of dates_obs "
+            "(first: {} has {} and goes to {}). Check the names of the "
+            "files and dates_obs (or the time of the files, if it is not "
+            "the time of the observations)".format(
+                wrong.sum(), names[k], times[k], dates[k]
+            )
+        )
+
+
 def obs_array(dates_obs, lat_idx, lon_idx):
 
     nc_obs_path = cfg.nc_obs_path
@@ -500,22 +725,35 @@ def obs_array(dates_obs, lat_idx, lon_idx):
     n_times = len(del_t)
     n_vars = len(obs_var_names)
 
-    # Matrices finales
+    # final matrices
     obs_matrix = np.full((n_times, n_vars), np.nan)
     error_matrix = np.full((n_times, n_vars), np.nan)
 
-    # Almacenamiento temporal
+    # values of every file
     obs_storage = {var: [] for var in obs_var_names}
 
     if r_cov == "dynamic_error":
         error_storage = {err_var: [] for err_var in cfg.obs_error_var_names}
 
-    # Leer cada fichero una sola vez
+    # every file is read once
     for ncfile in files:
 
         with nc.Dataset(ncfile) as ds:
 
-            # Observaciones
+            # Clear message instead of a KeyError if a variable is missing
+            names = list(obs_var_names)
+            if r_cov == "dynamic_error":
+                names = names + list(cfg.obs_error_var_names)
+            missing = [name for name in names if name not in ds.variables]
+            if missing:
+                raise Exception(
+                    "{} not found in {} (obs_var_names, and "
+                    "obs_error_var_names with r_cov = 'dynamic_error')".format(
+                        missing, ncfile
+                    )
+                )
+
+            # observations
             for var in obs_var_names:
 
                 values = ds.variables[var][:, lat_idx, lon_idx]
@@ -527,7 +765,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
 
                 obs_storage[var].append(np.asarray(values))
 
-            # Errores dinámicos
+            # dynamic errors
             if r_cov == "dynamic_error":
 
                 for err_var in cfg.obs_error_var_names:
@@ -541,7 +779,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
 
                     error_storage[err_var].append(np.asarray(values))
 
-    # Construcción de matrices finales
+    # final matrices
     for cont, obs_var in enumerate(obs_var_names):
 
         obs_values = np.concatenate(obs_storage[obs_var])
@@ -567,17 +805,70 @@ def obs_array(dates_obs, lat_idx, lon_idx):
 
         error_matrix[:, cont] = err_vector
 
-    # Eliminar dimensión extra si sólo existe una variable observada
+    # 1-D if there is one observed variable
     obs_matrix = np.squeeze(obs_matrix)
     error_matrix = np.squeeze(error_matrix)
 
-    # Evitar problemas numéricos cuando R = 0
+    # numerical problems when R = 0
     error_matrix = error_matrix + np.finfo(error_matrix.dtype).eps
 
     return obs_matrix, error_matrix
 
 
-def generate_dates(date_ini, date_end, timestep=cfg.dt):
+_DOMAIN_OBS = {}
+
+
+def domain_obs_dates():
+    """
+    Dates of dates_obs with some observation (any of obs_var_names) in an
+    active cell of the mask. Spatial_propagation cuts the DA windows, shared
+    by all the cells, only at these dates. The files are read once per
+    process.
+    """
+    key = (cfg.nc_obs_path, cfg.nc_maks_path, tuple(cfg.obs_var_names))
+
+    if key not in _DOMAIN_OBS:
+
+        active = None
+        if cfg.nc_maks_path:
+            with nc.Dataset(cfg.nc_maks_path) as ds:
+                mask = np.ma.filled(
+                    ds.variables["mask"][:].astype(float), np.nan
+                )
+            # active cells as in expand_grid (mask == 1): 0 is not active
+            active = mask == 1
+
+        has_data = []
+        files = sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc")))
+        try:
+            for ncfile in files:
+                with nc.Dataset(ncfile) as ds:
+                    file_data = None
+                    for var in cfg.obs_var_names:
+                        values = np.ma.filled(
+                            ds.variables[var][:].astype(float), np.nan
+                        )  # (time, lat, lon)
+                        finite = np.isfinite(values)
+                        if active is not None:
+                            finite = finite & active
+                        finite = finite.reshape(len(finite), -1).any(axis=1)
+                        file_data = (
+                            finite if file_data is None else file_data | finite
+                        )
+                    has_data.extend(file_data)
+        except (KeyError, ValueError):
+            has_data = []
+
+        dates_obs = get_dates_obs()
+        if len(has_data) == len(dates_obs):
+            _DOMAIN_OBS[key] = {d for d, h in zip(dates_obs, has_data) if h}
+        else:  # obs_array explains the problem
+            _DOMAIN_OBS[key] = set(dates_obs)
+
+    return _DOMAIN_OBS[key]
+
+
+def generate_dates(date_ini, date_end, timestep=None):
     """
     Generate a list of dates starting from date_ini to date_end with a given
     timestep in seconds.
@@ -585,7 +876,7 @@ def generate_dates(date_ini, date_end, timestep=cfg.dt):
     Args:
         date_ini (datetime): Start date and time.
         date_end (datetime): End date and time.
-        timestep (int): Timestep in seconds.
+        timestep (int): Timestep in seconds (cfg.dt if None).
 
     Returns:
         numpy.ndarray: Array of datetime objects.
@@ -593,6 +884,8 @@ def generate_dates(date_ini, date_end, timestep=cfg.dt):
     Raises:
         Exception: If the final date in the array does not match date_end.
     """
+    if timestep is None:  # read at call time, not when importing
+        timestep = cfg.dt
     if not isinstance(timestep, (int, float)) or timestep <= 0:
         raise ValueError("timestep must be a positive number in seconds.")
 
@@ -635,10 +928,90 @@ _FORCING_BLOCK = {}
 _FORCING_BLOCK_CELLS = 1
 
 
-def set_forcing_block(ncells):
-    """Cells read per pass over the forcing files (pool initializer)."""
+def set_forcing_block(ncells, run_id=None):
+    """
+    Pool initializer: cells read per pass over the forcing files, and the
+    id of the run (MPI workers do not inherit it from the environment).
+    """
     global _FORCING_BLOCK_CELLS
     _FORCING_BLOCK_CELLS = max(1, int(ncells))
+    if run_id:
+        os.environ["MUSA_RUN_ID"] = run_id
+
+
+def check_hpc_task(task_number, task_id):
+    """HPC.array tasks are numbered from 1 (task_id is that number - 1)."""
+    if not 0 <= task_id < task_number:
+        raise Exception(
+            "HPC.array: task {} of {}. The tasks are numbered from 1 to the "
+            "number of tasks (e.g. #SBATCH --array=1-{}): with other numbers "
+            "the cells of some tasks are not run".format(
+                task_id + 1, task_number, task_number
+            )
+        )
+
+
+# Spatial_propagation reads the forcing of every cell in every DA window.
+# The first window keeps a copy of it for the others in a folder of this run
+# (MUSA_RUN_ID, set by main.py), removed at the end. Intermediate files of
+# other runs are only read with restart_forcing.
+def _run_forcing_file(final_directory):
+    run_id = os.environ.get("MUSA_RUN_ID")
+    if not run_id:
+        return None
+    folder, name = os.path.split(final_directory)
+    return os.path.join(folder, "run_" + run_id, name)
+
+
+def _forcing_source():
+    """What the intermediate forcing was read from (restart_forcing)."""
+    return (
+        cfg.nc_forcing_path, cfg.date_ini, cfg.date_end, cfg.dt,
+        cfg.numerical_model,
+    )
+
+
+def read_intermediate_forcing(final_directory, step):
+    """Forcing of the cell already read, or None (see above)."""
+    if cfg.restart_forcing and os.path.exists(final_directory):
+        forcing_df = io_read(final_directory)
+        # a file of a run with another period, forcing or model is not used
+        if forcing_df.attrs.get("musa_source") == _forcing_source():
+            return forcing_df
+        warnings.warn(
+            "restart_forcing: intermediate forcing of another forcing, "
+            "period or model (or an older MuSA); reading the forcing files"
+        )
+    run_file = _run_forcing_file(final_directory)
+    if (
+        cfg.implementation == "Spatial_propagation"
+        and step != 0
+        and run_file
+        and os.path.exists(run_file)
+    ):
+        return io_read(run_file)
+    return None
+
+
+def write_intermediate_forcing(final_directory, forcing_df):
+    """save_int_forcing, and the copy of this run (Spatial_propagation)."""
+    forcing_df.attrs["musa_source"] = _forcing_source()
+    if cfg.save_int_forcing:
+        io_write(final_directory, forcing_df)
+    run_file = _run_forcing_file(final_directory)
+    if cfg.implementation == "Spatial_propagation" and run_file:
+        os.makedirs(os.path.dirname(run_file), exist_ok=True)
+        io_write(run_file, forcing_df)
+
+
+def remove_run_forcing():
+    """Remove the forcing copies of this run (end of the run)."""
+    run_id = os.environ.get("MUSA_RUN_ID")
+    if run_id:
+        shutil.rmtree(
+            os.path.join(cfg.intermediate_path, "run_" + run_id),
+            ignore_errors=True,
+        )
 
 
 def _forcing_block_window(lat_idx, lon_idx, n_lat, n_lon, ncells):
@@ -695,7 +1068,7 @@ def cache_forcing_arrays(
     date_end_parsed = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
     del_t = generate_dates(date_ini_parsed, date_end_parsed)
 
-    files = glob.glob(nc_forcing_path + "*.nc")
+    files = glob.glob(os.path.join(nc_forcing_path, "*.nc"))
     files.sort()
 
     # Preserve request order and drop duplicates.
@@ -733,11 +1106,13 @@ def cache_forcing_arrays(
 
         for ncfile in files:
             with nc.Dataset(ncfile) as data_temp:
-                # Same values as np.ma.getdata(): _FillValue is not masked.
-                data_temp.set_auto_mask(False)
+                # _FillValue (missing data) as NaN, which forcing_check finds
                 for name in available:
                     data[name].append(
-                        data_temp.variables[name][:, lat0:lat1, lon0:lon1]
+                        np.ma.filled(
+                            data_temp.variables[name][:, lat0:lat1, lon0:lon1],
+                            np.nan,
+                        )
                     )
 
         data = {name: np.concatenate(data[name]) for name in available}
@@ -749,8 +1124,7 @@ def cache_forcing_arrays(
     for name, data_block in block[4].items():
         array_nc = data_block[:, lat_idx - block[0], lon_idx - block[2]].copy()
 
-        if len(del_t) != len(array_nc):
-            raise Exception("date_end - date_ini longuer than forcing")
+        check_forcing_period(len(array_nc), del_t)
 
         arrays[name] = array_nc
 
@@ -804,7 +1178,7 @@ def nc_array_forcing(
     date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
     del_t = generate_dates(date_ini, date_end)
 
-    files = glob.glob(nc_forcing_path + "*.nc")
+    files = glob.glob(os.path.join(nc_forcing_path, "*.nc"))
     files.sort()
 
     array_nc = []
@@ -812,14 +1186,13 @@ def nc_array_forcing(
     for ncfile in files:
         data_temp = nc.Dataset(ncfile)
         array_temp = data_temp.variables[nc_var_name][:, lat_idx, lon_idx]
-        array_temp = np.ma.getdata(array_temp)
+        array_temp = np.ma.filled(array_temp, np.nan)  # _FillValue as NaN
         array_nc.extend(array_temp)
         data_temp.close()
 
     array_nc = np.array(array_nc)
 
-    if len(del_t) != len(array_nc):
-        raise Exception("date_end - date_ini longuer than forcing")
+    check_forcing_period(len(array_nc), del_t)
 
     return array_nc
 
@@ -831,7 +1204,7 @@ def nc_idx():
     nc_forcing_path = cfg.nc_forcing_path
     forcing_dim_names = cfg.forcing_dim_names
 
-    files = glob.glob(nc_forcing_path + "*.nc")
+    files = glob.glob(os.path.join(nc_forcing_path, "*.nc"))
     files.sort()
 
     data = nc.Dataset(files[0])
@@ -844,6 +1217,22 @@ def nc_idx():
     lat_idx = (np.abs(lats - lat)).argmin()
     lon_idx = (np.abs(lons - lon)).argmin()
 
+    # A point far from the grid (e.g. wrong coordinates or projection) would
+    # silently get the nearest border cell. A station just outside the edge
+    # (coordinate precision) is accepted: up to one cell beyond the outer
+    # cell centres, as in the example of the repository (half a cell was
+    # too strict for it)
+    for name, value, axis in (("aws_lat", lat, lats), ("aws_lon", lon, lons)):
+        if len(axis) < 2:  # a single cell, nothing to compare with
+            continue
+        cell = np.abs(np.diff(axis)).max()
+        if not axis.min() - cell <= value <= axis.max() + cell:
+            raise Exception(
+                "{} = {} is out of the forcing grid ({} to {})".format(
+                    name, value, axis.min(), axis.max()
+                )
+            )
+
     return lat_idx, lon_idx
 
 
@@ -852,7 +1241,7 @@ def get_dims(return_ncdim=False):
     nc_forcing_path = cfg.nc_forcing_path
     forcing_dim_names = cfg.forcing_dim_names
 
-    example_file = glob.glob(nc_forcing_path + "*.nc")[0]
+    example_file = glob.glob(os.path.join(nc_forcing_path, "*.nc"))[0]
     example_file = nc.Dataset(example_file)
 
     lat_name_var = forcing_dim_names["lat_forz_var_name"]
@@ -894,12 +1283,36 @@ def expand_grid():
     return grid
 
 
+def season_window_starts(del_t):
+    """
+    First timestep of each smoother DA window: date_ini and every season
+    start (season_ini_month/season_ini_day at 00:00). Also the windows of
+    Spatial_propagation (spatialMuSA.domain_steps).
+    """
+    times = pd.DatetimeIndex(del_t)
+    season_ini_cuts = np.flatnonzero(
+        (times.day == cfg.season_ini_day)
+        & (times.month == cfg.season_ini_month)
+        & (times.hour == 0)
+    )
+    return np.unique(np.append(0, season_ini_cuts))
+
+
+def check_forcing_period(n_forcing, del_t):
+    """The forcing files must cover exactly date_ini to date_end."""
+    if n_forcing != len(del_t):
+        raise Exception(
+            "The forcing files must cover exactly date_ini to date_end ({} "
+            "timesteps in the files, {} from date_ini to date_end)".format(
+                n_forcing, len(del_t)
+            )
+        )
+
+
 def simulation_steps(observations, dates_obs):
 
     date_ini = cfg.date_ini
     date_end = cfg.date_end
-    season_ini_day = cfg.season_ini_day
-    season_ini_month = cfg.season_ini_month
     da_algorithm = cfg.da_algorithm
 
     date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
@@ -919,15 +1332,16 @@ def simulation_steps(observations, dates_obs):
         check = ~np.all(np.isnan(obs_values), axis=1)
         obs_idx = obs_idx[check]
 
-    days = [date.day for date in del_t]
-    months = [date.month for date in del_t]
-    hours = [date.hour for date in del_t]
-
-    season_ini_cuts = np.argwhere(
-        (np.asarray(days) == season_ini_day)
-        & (np.asarray(months) == season_ini_month)
-        & (np.asarray(hours) == 0)
-    )
+    # Spatial_propagation: all the cells share the windows (domain_steps), so
+    # they come from the dates of dates_obs with data in some cell of the
+    # domain, not only from the observations of this cell
+    if cfg.implementation == "Spatial_propagation":
+        with_data = domain_obs_dates()
+        window_obs_idx = np.searchsorted(
+            del_t, [d for d in dates_obs if d in with_data]
+        ).astype(int)
+    else:
+        window_obs_idx = obs_idx
 
     if cfg.load_prev_run:
         assimilation_steps = 0
@@ -939,14 +1353,19 @@ def simulation_steps(observations, dates_obs):
             cfg.da_DAW,
         )[:-1]
 
+        # Keep only the ends of windows with observations: a window without
+        # them joins the next one (window = [previous end, end))
         has_observations = np.array(
             [
-                np.any((obs_idx > step - cfg.da_DAW) & (obs_idx <= step))
+                np.any(
+                    (window_obs_idx >= step - cfg.da_DAW)
+                    & (window_obs_idx < step)
+                )
                 for step in assimilation_steps
             ]
         )
 
-        assimilation_steps[has_observations]
+        assimilation_steps = assimilation_steps[has_observations]
     else:
 
         if da_algorithm in [
@@ -959,10 +1378,11 @@ def simulation_steps(observations, dates_obs):
             "ProPBS",
             "AdaPBS",
         ]:
-            assimilation_steps = season_ini_cuts[:, 0]
+            assimilation_steps = season_window_starts(del_t)
         elif da_algorithm in ["PF", "EnKF", "IEnKF"]:
-            # HACK: I add one to easy the subset of the forcing
-            assimilation_steps = obs_idx + 1
+            # one window per observation, ending at it (+1: the subset of the
+            # forcing includes the observation)
+            assimilation_steps = window_obs_idx + 1
         elif da_algorithm == "deterministic_OL":
             assimilation_steps = 0
         else:
@@ -978,6 +1398,18 @@ def simulation_steps(observations, dates_obs):
         "obs_idx": obs_idx,
         "Assimilation_steps": assimilation_steps,
     }
+
+def smrt_daily_rows(del_t):
+    """
+    Rows of del_t at which SMRT runs in a deterministic_OL run:
+    every day at cfg.SMRT_daily_hour, none otherwise
+    """
+    hour = getattr(cfg, "SMRT_daily_hour", None)
+    if hour is None or cfg.da_algorithm != "deterministic_OL":
+        return []
+    return[
+        i for i, d in enumerate(del_t) if d.hour == hour and d.minute == 0
+    ]
 
 
 def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
@@ -998,13 +1430,6 @@ def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
         state = model.model_read_output(temp_dest, 0, read_dump=False)
     else:
         raise Exception("Numerical model not implemented")
-    if cfg.run_smrt:  # Tb columns, NaN without observations
-        if cfg.numerical_model == "SNOWPACK":
-            import modules.SNOWPACK2SMRT as smrt
-        else:
-            import modules.FSM2SMRT as smrt
-        state = smrt.run_SMRT([], state, real_forcing["k"].values[0])
-    state.columns = list(model.model_columns)
 
     del_t = generate_dates(
         dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M"),
@@ -1014,6 +1439,12 @@ def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
         raise Exception(
             "Open-loop model output length does not match the forcing period"
         )
+    if cfg.run_smrt:
+        smrt = import_smrt()
+        state = smrt.run_SMRT(
+            smrt_daily_rows(del_t), state, real_forcing["k"].values[0]
+        )
+    state.columns = list(model.model_columns)
     state.insert(0, "Date", [x.strftime("%d/%m/%Y-%H:%M") for x in del_t])
 
     io_write(filename, state)

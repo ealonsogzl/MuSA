@@ -80,6 +80,14 @@ if cfg.implementation == "Spatial_propagation":
         "the same time.",
         file=sys.stderr,
     )
+    if cfg.restart_run:
+        print(
+            "WARNING: restart_run needs all the array tasks to start at the "
+            "same time: a task that starts later can block all of them (they "
+            "count the ensembles left by the interrupted run). If a task may "
+            "start later, run the simulation again from the beginning.",
+            file=sys.stderr,
+        )
 
 if cfg.numerical_model == "FSM2":
     import modules.fsm_tools as model

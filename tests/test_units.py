@@ -1,0 +1,709 @@
+"""
+Fast tests of MuSA functions (seconds), with the example of the repository.
+Run from the repository folder:
+
+    python -m unittest discover -s tests -v
+"""
+
+import contextlib
+import datetime as dt
+import glob
+import importlib.util
+import io
+import os
+import shutil
+import tempfile
+import time
+import unittest
+import warnings
+from unittest import mock
+
+import netCDF4 as nc
+import numpy as np
+
+import tests.helpers as helpers
+from tests.helpers import config
+
+import modules.filters as flt  # noqa: E402
+import modules.internal_fns as ifn  # noqa: E402
+import modules.met_tools as met  # noqa: E402
+import modules.models as models  # noqa: E402
+import modules.results as res  # noqa: E402
+import modules.spatialMuSA as spM  # noqa: E402
+
+
+def dates(ini, end):
+    return ifn.generate_dates(
+        dt.datetime.strptime(ini, "%Y-%m-%d %H:%M"),
+        dt.datetime.strptime(end, "%Y-%m-%d %H:%M"),
+    )
+
+
+class TestDates(unittest.TestCase):
+    def test_hourly(self):
+        del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
+        self.assertEqual(len(del_t), 25)
+
+    def test_dt_read_when_called(self):
+        with config(dt=10800):
+            self.assertEqual(
+                len(dates("2019-01-01 00:00", "2019-01-02 00:00")), 9
+            )
+
+    def test_end_not_in_timestep(self):
+        with config(dt=10800):
+            with self.assertRaises(Exception):
+                dates("2019-01-01 00:00", "2019-01-01 23:00")
+
+
+class TestWindows(unittest.TestCase):
+    """Smoother windows: point/distributed and spatial must be the same."""
+
+    def windows(self, **values):
+        with config(da_algorithm="IES", da_DAW=None, load_prev_run=False,
+                    **values):
+            del_t = dates(values["date_ini"], values["date_end"])
+            point = ifn.simulation_steps(
+                np.full(len(del_t), np.nan), np.asarray([])
+            )["Assimilation_steps"][:-1]
+            spatial = spM.domain_steps()
+        np.testing.assert_array_equal(point, spatial)
+        return list(spatial)
+
+    def test_default(self):
+        w = self.windows(date_ini="2018-09-01 00:00",
+                         date_end="2020-08-30 23:00")
+        self.assertEqual(w, [0, 8760])
+
+    def test_season_start_after_date_ini(self):
+        w = self.windows(date_ini="2018-09-01 00:00",
+                         date_end="2020-08-30 23:00",
+                         season_ini_month=10, season_ini_day=15)
+        self.assertEqual(w, [0, 1056, 9816])
+
+    def test_no_season_start(self):
+        w = self.windows(date_ini="2018-12-15 00:00",
+                         date_end="2019-03-10 23:00")
+        self.assertEqual(w, [0])
+
+    def test_daw_without_observations(self):
+        """With da_DAW, a window without observations joins the next one."""
+        with config(da_algorithm="PBS", da_DAW=720, load_prev_run=False,
+                    date_ini="2018-09-01 00:00",
+                    date_end="2020-08-30 23:00"):
+            del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
+            observations = np.full(len(del_t), np.nan)
+            observations[[100, 5000]] = 1.0
+            steps = ifn.simulation_steps(
+                observations, del_t[[100, 5000]]
+            )["Assimilation_steps"]
+        self.assertEqual(list(steps), [0, 719, 5039, len(del_t)])
+
+    def test_three_hours(self):
+        w = self.windows(date_ini="2018-09-01 00:00",
+                         date_end="2020-08-30 21:00", dt=10800)
+        self.assertEqual(w, [0, 2920])
+
+
+class TestSpatialWindows(unittest.TestCase):
+    """Spatial_propagation: the DA windows are shared by all the cells."""
+
+    def setUp(self):
+        self.del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
+        self.dates_obs = ifn.get_dates_obs()
+        self.dry = np.full(len(self.del_t), np.nan)  # cell without data
+
+    def test_filter_windows(self):
+        with config(implementation="Spatial_propagation", da_DAW=None,
+                    da_algorithm="EnKF", load_prev_run=False):
+            starts = list(spM.domain_steps())
+            cell = ifn.simulation_steps(self.dry, self.dates_obs)
+            self.assertEqual(list(cell["Assimilation_steps"][:-1]), starts)
+            # 1 + one per date with data (2019-05-09 has no data)
+            self.assertEqual(len(starts), len(self.dates_obs))
+            self.assertEqual(spM.n_prior_maps(starts), 1)
+        with config(implementation="distributed", da_DAW=None,
+                    da_algorithm="EnKF", load_prev_run=False):
+            # point_scale/distributed: only the observations of the cell
+            cell = ifn.simulation_steps(self.dry, self.dates_obs)
+            self.assertEqual(
+                list(cell["Assimilation_steps"]), [0, len(self.del_t)]
+            )
+
+    def test_daw_windows(self):
+        with config(implementation="Spatial_propagation", da_DAW=720,
+                    da_algorithm="IES", load_prev_run=False):
+            starts = list(spM.domain_steps())
+            self.assertEqual(spM.n_prior_maps(starts), 1)
+        obs = np.searchsorted(self.del_t, self.dates_obs)
+        for a, b in zip(starts[:-1], starts[1:]):
+            self.assertTrue(np.any((obs >= a) & (obs < b)))
+        self.assertLess(len(starts), len(self.del_t) // 720)
+
+    def test_smoother_maps(self):
+        with config(implementation="Spatial_propagation", da_DAW=None,
+                    da_algorithm="IES", load_prev_run=False):
+            starts = spM.domain_steps()
+            self.assertEqual(spM.n_prior_maps(starts), len(starts))
+
+    def test_empty_date(self):
+        """
+        A date of dates_obs without data in the domain cuts no window (data
+        only in cells with mask 0 is not in the domain).
+        """
+        tmp = tempfile.mkdtemp(prefix="musa_obs_")
+        try:
+            obs = os.path.join(tmp, "Obs")
+            os.makedirs(obs)
+            for f in glob.glob(os.path.join(helpers.cfg.nc_obs_path, "*.nc")):
+                shutil.copy(f, obs)
+            empty = os.path.join(obs, "obs_20190115_1m.nc")
+            shutil.copy(os.path.join(obs, "obs_20190221_1m.nc"), empty)
+            with nc.Dataset(empty, "a") as ds:
+                ds.variables["HS"][:] = np.nan
+                ds.variables["HS"][0, 0, 0] = 1.0
+            mask = os.path.join(tmp, "mask.nc")
+            shutil.copy(helpers.cfg.nc_maks_path, mask)
+            with nc.Dataset(mask, "a") as ds:
+                ds.variables["mask"][0, 0] = 0  # the masks are 0/1
+            dates_obs = sorted(helpers.cfg.dates_obs + ["2019-01-15 12:00"])
+            with config(implementation="Spatial_propagation", da_DAW=None,
+                        da_algorithm="EnKF", load_prev_run=False):
+                starts = list(spM.domain_steps())
+                with_data = ifn.domain_obs_dates()
+                with config(nc_obs_path=obs, nc_maks_path=mask,
+                            dates_obs=dates_obs):
+                    self.assertEqual(ifn.domain_obs_dates(), with_data)
+                    self.assertEqual(list(spM.domain_steps()), starts)
+        finally:
+            shutil.rmtree(tmp)
+
+
+class TestSpatialAssim(unittest.TestCase):
+    """Which errors of the update leave the prior of the cell."""
+
+    def assim(self, ens_klm=None, neig_error=None):
+        """spatial_assim of cell (3, 3), first iteration; the ensemble."""
+        members = 3
+        ensemble = mock.MagicMock()
+        ensemble.observations = np.array([0.5, np.nan])
+        ensemble.members = members
+        ensemble.noise = [
+            {var: np.ones(4) for var in ifn.cfg.vars_to_perturbate}
+            for _ in range(members)
+        ]
+        neig = (np.array([0.4]), np.ones((1, members)), np.array([0.01]),
+                np.array([3]), np.array([4]))
+        rho = ([np.ones(1)] * len(ifn.cfg.vars_to_perturbate), np.ones((1, 1)))
+        updated = np.ones((len(ifn.cfg.vars_to_perturbate), members))
+        with contextlib.ExitStack() as stack:
+            patch = stack.enter_context
+            patch(config(var_to_prop=list(ifn.cfg.var_to_assim)))
+            patch(mock.patch.object(spM.glob, "glob", return_value=["ens"]))
+            patch(mock.patch.object(spM.ifn, "io_read", return_value=ensemble))
+            patch(mock.patch.object(spM.ifn, "io_write"))
+            patch(mock.patch.object(
+                spM, "get_neig_info", return_value=neig,
+                side_effect=neig_error))
+            patch(mock.patch.object(
+                spM, "generate_local_rho", return_value=rho))
+            patch(mock.patch.object(
+                spM.flt, "transform_space", side_effect=lambda x, _: x))
+            patch(mock.patch.object(
+                spM.flt, "ens_klm", side_effect=ens_klm,
+                return_value=updated))
+            patch(contextlib.redirect_stdout(io.StringIO()))
+            spM.spatial_assim(3, 3, 0, 0)
+        return ensemble
+
+    def test_bug_stops(self):
+        """A bug is not hidden as a cell without update."""
+        with self.assertRaises(KeyError):
+            self.assim(neig_error=KeyError("snd"))
+        with self.assertRaises(ValueError):
+            self.assim(ens_klm=ValueError("shapes do not match"))
+
+    def test_numerical_failure(self):
+        """LinAlgError: try without localisation, then keep the prior."""
+        fail = np.linalg.LinAlgError("not positive definite")
+        updated = np.ones((len(ifn.cfg.vars_to_perturbate), 3))
+        ensemble = self.assim(ens_klm=[fail, updated])
+        ensemble.iter_update.assert_called_once()
+        self.assertTrue(ensemble.iter_update.call_args.kwargs["create"])
+        ensemble = self.assim(ens_klm=[fail, fail])
+        ensemble.iter_update.assert_called_once_with(create=False)
+
+
+class TestSpatialWait(unittest.TestCase):
+    def test_prior_without_delay(self):
+        """The prior ensembles of a later window are found without waiting."""
+        tmp = tempfile.mkdtemp(prefix="musa_ens_")
+        try:
+            for k in range(len(ifn.expand_grid())):
+                name = "1pri_ensbl_{}.pkl.blp".format(k)
+                open(os.path.join(tmp, name), "w").close()
+            with config(save_ensemble_path=tmp), mock.patch.object(
+                spM.time, "sleep"
+            ) as sleep:
+                spM.wait_for_ensembles(1, 0)
+            self.assertNotIn(mock.call(2), sleep.call_args_list)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_ensembles_in_output_path(self):
+        """save_ensemble_path = output_path: last iteration of a window."""
+        tmp = tempfile.mkdtemp(prefix="musa_ens_")
+        j = ifn.cfg.max_iterations - 1
+        try:
+            for k in range(len(ifn.expand_grid())):
+                name = "0_{}it_ensbl_{}.pkl.blp".format(j, k)
+                open(os.path.join(tmp, name), "w").close()
+            with config(save_ensemble_path=tmp, output_path=tmp + "/"), \
+                    mock.patch.object(spM.time, "sleep"):
+                spM.wait_for_ensembles(0, 0, j)
+            self.assertEqual(len(os.listdir(tmp)), len(ifn.expand_grid()))
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_whole_files(self):
+        """io_write: a file is under its name only when complete."""
+        tmp = tempfile.mkdtemp(prefix="musa_ens_")
+        name = os.path.join(tmp, "0pri_ensbl_1_1_obsTrue.pkl.blp")
+        try:
+            ifn.io_write(name, {"a": 1})
+            # killed before the end of the write of a new version
+            with mock.patch("os.replace", side_effect=OSError("killed")):
+                with self.assertRaises(OSError):
+                    ifn.io_write(name, {"a": 2})
+            self.assertEqual(ifn.io_read(name), {"a": 1})
+            self.assertEqual(glob.glob(os.path.join(tmp, "*.pkl.blp")), [name])
+            ifn.io_write(name, {"a": 2})
+            self.assertEqual(ifn.io_read(name), {"a": 2})
+        finally:
+            shutil.rmtree(tmp)
+
+
+class TestDistances(unittest.TestCase):
+    def distances(self, dist_algo, distance_mat_calc, coords):
+        """Distances (dist_0.nc) and correlations of get_rho."""
+        tmp = tempfile.mkdtemp(prefix="musa_dist_")
+        try:
+            with config(dist_algo=dist_algo, c=[1.2, 1.2],
+                        distance_mat_calc=distance_mat_calc,
+                        spatial_propagation_storage_path=tmp), \
+                    mock.patch.object(spM, "calculate_coords",
+                                      return_value=coords), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rho = spM.get_rho(0)[0].toarray()
+            with nc.Dataset(os.path.join(tmp, "dist_0.nc")) as ds:
+                dist = np.ma.filled(ds["Dist"][:], np.nan)
+        finally:
+            shutil.rmtree(tmp)
+        return dist, rho
+
+    def test_kdtree_as_regular(self):
+        """
+        KDtree gives the distances and correlations of Regular, also with
+        another dist_algo and with two cells at distance 0.
+        """
+        coords = np.array([[0, 0], [0, 0], [1, 0], [2, 1], [5, 5]], float)
+        for dist_algo in ("euclidean", "cityblock"):
+            regular = self.distances(dist_algo, "Regular", coords)
+            kdtree = self.distances(dist_algo, "KDtree", coords)
+            for a, b in zip(kdtree, regular):
+                np.testing.assert_allclose(a, b, err_msg=dist_algo)
+
+
+class TestTopography(unittest.TestCase):
+    def test_slope(self):
+        """Slope of a plane DEM that rises 10 degrees to the east."""
+        tmp = tempfile.mkdtemp(prefix="musa_dem_")
+        try:
+            path = os.path.join(tmp, "plane.nc")
+            cols = np.tile(np.arange(10), (10, 1))
+            with nc.Dataset(path, "w") as ds:
+                ds.createDimension("y", 10)
+                ds.createDimension("x", 10)
+                ds.createVariable("DEM", "f8", ("y", "x"))[:] = (
+                    2000 + np.tan(np.radians(10)) * cols * 5
+                )
+            features = {
+                k: k == "slope" for k in helpers.cfg.topographic_features
+            }
+            with config(dem_path=path, nc_dem_varname="DEM", DEM_res=5,
+                        topographic_features=features):
+                slope = spM.get_topo_arr()["slope"]
+            np.testing.assert_allclose(slope, 10.0, atol=1e-6)
+        finally:
+            shutil.rmtree(tmp)
+
+
+class TestChecks(unittest.TestCase):
+    def test_forcing_period(self):
+        del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
+        ifn.check_forcing_period(25, del_t)
+        with self.assertRaisesRegex(Exception, "24 timesteps in the files"):
+            ifn.check_forcing_period(24, del_t)
+
+    def test_point_of_the_example(self):
+        self.assertEqual(tuple(ifn.nc_idx()), (0, 2))
+
+    def test_forcing_path_without_slash(self):
+        with config(nc_forcing_path=ifn.cfg.nc_forcing_path.rstrip("/")):
+            self.assertEqual(tuple(ifn.nc_idx()), (0, 2))
+
+    def test_forcing_fill_value(self):
+        """Missing forcing (_FillValue) is NaN, so forcing_check finds it."""
+        folder = tempfile.mkdtemp()
+        for day in (1, 2):
+            name = os.path.join(folder, "forcing_{}.nc".format(day))
+            with nc.Dataset(name, "w") as ds:
+                ds.createDimension("time", 24)
+                ds.createDimension("northing", 2)
+                ds.createDimension("easting", 2)
+                var = ds.createVariable(
+                    "TEMP", "f4", ("time", "northing", "easting"),
+                    fill_value=-9999.0,
+                )
+                var[:] = 270.0
+                if day == 2:
+                    var[5, 1, 1] = -9999.0  # 2019-01-02 05:00
+        dates = ("2019-01-01 00:00", "2019-01-02 23:00")
+        block = ifn.cache_forcing_arrays(folder, 1, 1, ["TEMP"], *dates)
+        ifn._FORCING_CACHE.clear()  # also without the cache
+        single = ifn.nc_array_forcing(folder, 1, 1, "TEMP", *dates)
+        for values in (block["TEMP"], single):
+            self.assertTrue(np.isnan(values[29]))
+            self.assertEqual(np.isnan(values).sum(), 1)
+        shutil.rmtree(folder)
+
+    def test_repeated_dates_obs(self):
+        """Two dates in the same timestep: an observation would be lost."""
+        dates_obs = list(ifn.cfg.dates_obs)
+        # the same date, and one that goes to the next timestep (12:00)
+        for extra in ("2019-02-21 12:00", "2019-02-21 11:30"):
+            with config(dates_obs=sorted(dates_obs + [extra])):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    with self.assertRaisesRegex(Exception, "more than one"):
+                        ifn.pre_cheks()
+
+    def test_renamed_observation_file(self):
+        """The time of the observation files is compared with dates_obs."""
+        folder = tempfile.mkdtemp()
+        try:
+            for name in glob.glob(os.path.join(ifn.cfg.nc_obs_path, "*.nc")):
+                shutil.copy(name, folder)
+            with config(nc_obs_path=folder):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    ifn.check_obs_times()
+                self.assertFalse(caught)
+                first = sorted(glob.glob(os.path.join(folder, "*.nc")))[0]
+                os.rename(first, os.path.join(
+                    folder, "zz_" + os.path.basename(first)))
+                with self.assertWarnsRegex(UserWarning, "alphabetical"):
+                    ifn.check_obs_times()
+        finally:
+            shutil.rmtree(folder)
+
+    def test_point_out_of_the_grid(self):
+        with config(aws_lat=0, aws_lon=0):
+            with self.assertRaisesRegex(Exception, "out of the forcing grid"):
+                ifn.nc_idx()
+
+    def test_default_configuration(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no warnings either
+            ifn.pre_cheks()
+
+    def test_observations_out_of_the_period(self):
+        with config(date_ini="2019-09-01 00:00"):
+            with self.assertRaisesRegex(Exception, "dates_obs out of"):
+                ifn.pre_cheks()
+
+    def test_hpc_task_numbers(self):
+        for task_id in (0, 1):  # tasks 1 and 2 of 2
+            ifn.check_hpc_task(2, task_id)
+        for task_id in (-1, 2):  # tasks 0 and 3 of 2
+            with self.assertRaisesRegex(Exception, "numbered from 1"):
+                ifn.check_hpc_task(2, task_id)
+
+    def test_var_to_prop(self):
+        for var_to_prop in (["SWE"], "snd"):
+            with config(implementation="Spatial_propagation",
+                        da_algorithm="IES", var_to_assim=["snd"],
+                        var_to_prop=var_to_prop):
+                with self.assertRaisesRegex(Exception, "var_to_prop must"):
+                    ifn.pre_cheks()
+
+    def test_observations_between_timesteps(self):
+        dates_obs = list(ifn.cfg.dates_obs)
+        dates_obs[0] = dates_obs[0][:-2] + "30"  # hh:30 with dt = 1 h
+        with config(dates_obs=dates_obs):
+            with self.assertWarnsRegex(UserWarning, "not timesteps"):
+                ifn.pre_cheks()
+
+
+    def test_rain_fraction_float32(self):
+        """temp_thld: no NaN with float32 forcing above ~300.75 K."""
+        ta = np.array([260.0, 273.689, 301.0, 320.0], dtype=np.float32)
+        rain, snow = met.pp_temp_thld_log(ta, np.ones(4, dtype=np.float32))
+        self.assertFalse(np.isnan(rain).any() or np.isnan(snow).any())
+        np.testing.assert_allclose(rain + snow, 1.0, rtol=1e-6)
+        self.assertAlmostEqual(float(rain[1]), 0.5, places=5)
+
+    def test_smrt_without_coupling(self):
+        with config(run_smrt=True, numerical_model="dIm"):
+            with self.assertRaisesRegex(Exception, "run_smrt is available"):
+                ifn.pre_cheks()
+
+    def test_smrt_daily_hour_only_deterministic(self):
+        with config(SMRT_daily_hour=18, da_algorithm="PBS"):
+            with self.assertRaisesRegex(Exception, "only available with"):
+                ifn.pre_cheks()
+
+    def test_smrt_daily_hour_range(self):
+        with config(SMRT_daily_hour=24, da_algorithm="deterministic_OL"):
+            with self.assertRaisesRegex(Exception, "0 to 23"):
+                ifn.pre_cheks()
+
+    def test_smrt_daily_rows(self):
+        del_t = ifn.generate_dates(dt.datetime(2019, 1, 1),
+                                   dt.datetime(2019, 1, 3, 23), 3600)
+        with config(SMRT_daily_hour=18, da_algorithm="deterministic_OL"):
+            self.assertEqual(ifn.smrt_daily_rows(del_t), [18, 42, 66])
+        with config(SMRT_daily_hour=18, da_algorithm="PBS"):
+            self.assertEqual(ifn.smrt_daily_rows(del_t), [])
+        with config(SMRT_daily_hour=None, da_algorithm="deterministic_OL"):
+            self.assertEqual(ifn.smrt_daily_rows(del_t), [])
+
+
+class TestResampling(unittest.TestCase):
+    def test_unbiased(self):
+        """On average each particle is copied N * w times."""
+        w = np.array([0.5, 0.3, 0.1, 0.05, 0.05])
+        np.random.seed(0)
+        for name in ("residual_resample", "stratified_resample",
+                     "systematic_resample", "bootstrapping"):
+            resample = getattr(flt, name)
+            copies = np.mean(
+                [np.bincount(resample(w), minlength=len(w))
+                 for _ in range(4000)],
+                axis=0,
+            )
+            np.testing.assert_allclose(copies, len(w) * w, atol=0.06,
+                                       err_msg=name)
+
+
+class TestAMIS(unittest.TestCase):
+    def test_many_observations(self):
+        """
+        AdaPBS weights (one iteration) against exp(-target + proposal),
+        also with hundreds of observations in the window.
+        """
+        rng = np.random.default_rng(0)
+        Ne, Np = 20, 2
+        prim, pric = np.zeros(Np), np.eye(Np)
+        propm, propc = np.full((Np, 1), 0.1), (0.8 * np.eye(Np))[:, :, None]
+        props = rng.normal(size=(Np, Ne, 1))
+        x = props[:, :, 0]
+        for No, r in ((10, 0.04), (600, 0.04), (300, 4.0)):
+            obs = rng.normal(size=No)
+            noise = rng.normal(scale=0.3, size=(No, Ne, 1))
+            pred = obs[:, None, None] + noise
+            R = np.full(No, r)
+            w, _ = flt.AMIS(obs, pred, R, prim, pric, propm, propc, props)
+            target = 0.5 * np.sum(x**2, 0) + 0.5 * np.sum(
+                (obs[:, None] - pred[:, :, 0]) ** 2 / r, 0
+            )
+            a = x - propm
+            b = np.linalg.solve(propc[:, :, 0], a)
+            proposal = -0.5 * np.sum(a * b, 0)
+            logw = -target - proposal
+            expected = np.exp(logw - logw.max())
+            np.testing.assert_allclose(w, expected / expected.sum(),
+                                       rtol=1e-9, err_msg=str(No))
+
+
+class TestPerturbations(unittest.TestCase):
+    def messages(self, variables, strategies):
+        with config(vars_to_perturbate=variables,
+                    perturbation_strategy=strategies):
+            return met.check_perturbation_strategies()
+
+    def test_default(self):
+        self.assertEqual(
+            self.messages(["Ta", "Prec"],
+                          ["logitnormal_adi", "logitnormal_mult"]), []
+        )
+
+    def test_strategies_of_constants(self):
+        self.assertEqual(
+            self.messages(
+                ["Ta", "Prec", "SW", "LW", "RH", "Ua", "Ps"],
+                ["normal", "logitnormal_mult", "lognormal", "normal",
+                 "normal", "lognormal", "normal"],
+            ),
+            [],
+        )
+
+    def test_factor_around_zero(self):
+        msg = self.messages(["SW"], ["logitnormal_mult"])
+        self.assertEqual(len(msg), 1)
+        self.assertIn("SW is multiplied by a factor", msg[0])
+
+    def test_multiplied_temperature(self):
+        msg = self.messages(["Ta"], ["lognormal"])
+        self.assertIn("additive expected", msg[0])
+
+    def test_random_numbers_untouched(self):
+        np.random.seed(1)
+        expected = np.random.rand()
+        np.random.seed(1)
+        self.messages(["Prec"], ["lognormal"])
+        self.assertEqual(np.random.rand(), expected)
+
+
+class TestModels(unittest.TestCase):
+    def test_import_model(self):
+        for name, module in models.MODEL_MODULES.items():
+            with config(numerical_model=name):
+                self.assertEqual(models.import_model().__name__, module)
+
+    def test_unknown_model(self):
+        with config(numerical_model="XYZ"):
+            with self.assertRaisesRegex(Exception, "Model not implemented"):
+                models.import_model()
+
+    def test_smrt_coupling(self):
+        with config(numerical_model="snow17"):
+            self.assertIsNone(models.import_smrt())
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("smrt"), "needs SMRT (pip install -e .[smrt])"
+    )
+    def test_snow_layers_for_smrt(self):
+        import modules.FSM2SMRT as fsmrt
+
+        for dz in ([0.2], [0.1, 0.2, 0.4], [0.05, 0.1, 0.2, 0.4, 0.8]):
+            with config(Dzsnow=dz):
+                cols = fsmrt.layer_columns()
+            n = len(dz)
+            self.assertEqual(len(cols), 5 * n + 2 * fsmrt.N_SOIL)
+            self.assertEqual(cols[0], "Rgrn1")
+            self.assertEqual(cols[-1], "Sliq{}".format(n))
+
+
+class TestPool(unittest.TestCase):
+    """Parallel runs of cells (internal_fns.safe_pool / pool_wrap)."""
+
+    def run_pool(self, func, lats, **values):
+        with config(MPI=False, parallelization="multiprocessing",
+                    cells_per_process=2, **values):
+            return ifn.safe_pool(
+                func, [lats, [3] * len(lats)], 2, in_mem=False
+            )
+
+    def test_results_in_order(self):
+        with config(MPI=False, parallelization="multiprocessing"):
+            out = ifn.pool_wrap(
+                helpers.cell_product, [(i, 3) for i in range(7)], 2
+            )
+        self.assertEqual(out, [3 * i for i in range(7)])
+
+    def test_worker_dies(self):
+        t0 = time.time()
+        with self.assertRaisesRegex(Exception, "worker process .* died"):
+            self.run_pool(helpers.cell_dies, [0, 1, 2], timeout=None)
+        self.assertLess(time.time() - t0, 60)  # no hang
+
+    def test_error_says_the_cell(self):
+        with self.assertRaises(ValueError) as error:
+            self.run_pool(helpers.cell_fails, [0, 1, 2, 3], timeout=None)
+        notes = getattr(error.exception, "__notes__", [])
+        self.assertIn("MuSA cell: lat_idx = 2, lon_idx = 3", notes)
+
+    def test_timeout(self):
+        with self.assertRaisesRegex(Exception, "did not finish in timeout"):
+            self.run_pool(helpers.cell_sleeps, [0, 5], timeout=1)
+
+
+class TestForcingCopies(unittest.TestCase):
+    """Spatial_propagation reuses the forcing read in the first window."""
+
+    def test_copies_of_this_run(self):
+        import os
+        import tempfile
+
+        import pandas as pd
+
+        folder = tempfile.mkdtemp()
+        cell = os.path.join(folder, "1_1.pkl")
+        stale = pd.DataFrame({"Ta": [1.0]})
+        stale.attrs["musa_source"] = ifn._forcing_source()
+        ifn.io_write(cell, stale)  # left by a previous run, same forcing
+        new = pd.DataFrame({"Ta": [2.0]})
+        os.environ["MUSA_RUN_ID"] = "test"
+        try:
+            with config(implementation="Spatial_propagation",
+                        save_int_forcing=False, restart_forcing=False,
+                        intermediate_path=folder):
+                self.assertIsNone(ifn.read_intermediate_forcing(cell, 1))
+                ifn.write_intermediate_forcing(cell, new)
+                self.assertIsNone(ifn.read_intermediate_forcing(cell, 0))
+                self.assertEqual(
+                    ifn.read_intermediate_forcing(cell, 1)["Ta"][0], 2.0
+                )
+                with config(restart_forcing=True):
+                    self.assertEqual(
+                        ifn.read_intermediate_forcing(cell, 1)["Ta"][0], 1.0
+                    )
+                # a file of another period is not reused
+                with config(restart_forcing=True,
+                            date_ini="2000-01-01 00:00"):
+                    with self.assertWarns(UserWarning):
+                        self.assertEqual(
+                            ifn.read_intermediate_forcing(cell, 1)["Ta"][0],
+                            2.0,
+                        )
+                ifn.remove_run_forcing()
+                self.assertFalse(
+                    os.path.exists(os.path.join(folder, "run_test"))
+                )
+        finally:
+            del os.environ["MUSA_RUN_ID"]
+
+
+class TestResults(unittest.TestCase):
+    def test_tables(self):
+        del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
+        da = res.init_result(del_t, DA=True)
+        self.assertEqual(list(da.columns), ["Date"])
+        stats = res.init_result(del_t)
+        self.assertEqual(sorted(stats), ["mean", "std"])
+        self.assertEqual(
+            list(stats["mean"].columns),
+            ["Date"] + list(res.model.model_columns),
+        )
+        with config(write_stat_full=True):
+            self.assertEqual(len(res.init_result(del_t)), 7)
+
+    def test_store_da_one_variable(self):
+        """One var_to_assim with more obs_error_var_names than needed."""
+        del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")
+        n = len(del_t)
+        da = res.init_result(del_t, DA=True)
+        step_results = {}
+        for var in helpers.cfg.vars_to_perturbate:
+            step_results[var + "_noise_mean"] = 0.0
+            step_results[var + "_noise_sd"] = 1.0
+        with config(var_to_assim=["snd"],
+                    obs_error_var_names=["sdError", "sdError_SWE"]):
+            res.storeDA(da, step_results, np.ones(n), np.full(n, 0.04),
+                        {"Assimilation_steps": [0, n]}, 0)
+        self.assertTrue((da["sdError"] == 0.04).all())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,7 +33,10 @@ tmp_path = None
 # -----------------------------------
 
 # If restart_run is enabled, the outputs will not be overwritten. MuSA will
-# try to restart the simulation from the incomplete outputs
+# try to restart the simulation from the incomplete outputs.
+# Spatial_propagation with HPC.array: all the array tasks must start at the
+# same time, a task that starts later can block all of them (they count the
+# ensembles left by the interrupted run)
 restart_run = False
 # If save_int_forcing, and intermediate file is generated to speed up
 # other simulations that use the same forcing
@@ -106,6 +109,9 @@ seed = None
 
 # perturbation_strategy from "normal", "lognormal",
 # "logitnormal_adi" or "logitnormal_mult"
+# The errors of constants.py fit: Ta "logitnormal_adi" (or "normal"),
+# Prec "logitnormal_mult", SW and Ua "lognormal", LW, RH and Ps "normal".
+# MuSA warns about other combinations that give a nonsense forcing.
 perturbation_strategy = ["logitnormal_adi", "logitnormal_mult"]
 
 # precipitation_phase from "Harder" or "temp_thld"
@@ -121,6 +127,8 @@ save_ensemble = False
 # implementation from "point_scale", "distributed" or "Spatial_propagation"
 # For a pure open-loop simulation use implementation = "distributed" (or
 # "point_scale") together with da_algorithm = "deterministic_OL".
+# Spatial_propagation works with ES, IES (one window per season) and EnKF,
+# IEnKF (one window per date of dates_obs, shared by all the cells).
 implementation = "point_scale"
 
 # if implementation = "Spatial_propagation" : specify which observation
@@ -146,7 +154,8 @@ numpy_threads = 1
 # more often); each process reads the forcing of about cells_per_process / 4
 # cells at once (higher values read it faster)
 cells_per_process = 50  # None is 1
-# maximun number of seconds each pool is killed before try again
+# maximun number of seconds each pool (a chunk of cells_per_process * nprocess
+# cells, not a single cell) is killed before try again (3 times at most)
 timeout = None  # None is inf
 
 aws_lat = 4735225.54  # Latitude in case of point_scale
@@ -335,24 +344,91 @@ pro_domains = 10
 
 # SNOWPACK internal timestep (CALCULATION_STEP_LENGTH) in min
 # It must divide the forcing timestep (dt) exactly, e.g. 60, 30 , 15 min
-snowpack_tstep = 60
+# 15 min as in the SNOWPACK examples: with 60 min the temperature of the new
+# snow can oscillate (e.g. -50 C with the air at 0 C) and SNOWPACK may stop
+# ("Temperature out of bound at beginning of iteration")
+snowpack_tstep = 15
+
+# Initial soil temperature (K) of the soil layers under the snowpack, at the 
+# start of the run. Has to be a number (same for all cells), or "MAAT":
+# the mean air temperature of the first year of forcing.
+SOIL_T0 = 285.0
+
+# Parameterizations, see SNOWPACK documentation (keys of its .ini file)
+# turbulent exchange: RICHARDSON, NEUTRAL, MO_LOG_LINEAR, MO_HOLTSLAG,
+# MO_STEARNS, MO_MICHLMAYR, MO_SCHLOEGL_UNI, MO_SCHLOEGL_MULTI,
+# MO_SCHLOEGL_MULTI_OFFSET
+ATMOSPHERIC_STABILITY = "MO_HOLTSLAG"
+# new snow density: LEHNING_NEW, LEHNING_OLD, BELLAIRE, ZWART, PAHAUT, NIED,
+# VANKAMPENHOUT
+HN_DENSITY_PARAMETERIZATION = "LEHNING_NEW"
+VISCOSITY_MODEL = "DEFAULT"  # snow settling   : DEFAULT, KOJIMA, CALIBRATION
+METAMORPHISM_MODEL = "DEFAULT"  # metamorphism : DEFAULT, NIED
+# snow albedo: LEHNING_0, LEHNING_1, LEHNING_2, SCHMUCKI_GSZ, SCHMUCKI_OGS
+ALBEDO_PARAMETERIZATION = "LEHNING_2"
+# snow and soil hydraulics: BUCKET, NIED (snow only) or RICHARDSEQUATION
+# (RICHARDSEQUATION in the snow needs it in the soil too, about 2x slower)
+WATERTRANSPORTMODEL_SNOW = "BUCKET"
+WATERTRANSPORTMODEL_SOIL = "BUCKET"
+# soil evaporation: EVAP_RESISTANCE, EVAP_RELATIVE_HUMIDITY, NONE
+SOIL_EVAP_MODEL = "EVAP_RESISTANCE"
+SNOW_EROSION = True  # wind erosion of the snow surface : True, False
 
 # -----------------------------------
 # SMRT configuration
 # -----------------------------------
 
 run_smrt = False
-# SMRT passive mode usage needs at least:
-# frequency: frequency in Hz 
-# theta: viewing angle or list of viewing angles in degrees from vertical
+SMRT_daily_hour = None   # 0-23, only with da_algorithm = "deterministic_OL"
+
+# Any smrt.sensor_list sensor, passive or active (one per run). Each value 
+# can be a single value or a list.
 #
-# active mode needs at least:
-# active mode needs at least (still to be implemented in MuSA):
+# Passive mode gives brightness temperatures (K) and needs at least:
+# frequency: frequency in Hz
+# theta: viewing angle or list of viewing angles in degrees from vertical
+# Optional: polarization (default ["V", "H"])
+# Columns: <GHz><pol>_i<angle>, e.g.
+# "passive(frequency=36.5e9, theta=55)" -> 36V_i55, 36H_i55
+# 
+# Active mode gives backscatter (dB) and needs at least:
 # frequency: frequency in Hz
 # theta_inc: incident angle in degrees from the vertical
+# Optional: polarization_inc (emitted) and polarization (received), both
+# ["V", "H"] by default. So far, only co-polarization (VV, HH) is supported.
+# Columns: <GHz><pol_inc><pol>_i<angle>, e.g.
+# "active(frequency=5.405e9, theta_inc=35)" -> 5VV_i35, 5HH_i35
+# "active(frequency=5.405e9, theta_inc=35, polarization_inc='V', polarization='V')" -> 5VV_i35
+# The GHz are rounded (18.7 -> 19, 10.65 -> 11) and the columns are ordered by
+# frequency, angle and polarization(s) as given here. To assimilate them, use
+# these names in var_to_assim and in the observation files (in K or dB).
 #
 # More on SMRT: https://github.com/smrt-model/smrt/blob/v1.7.3/smrt/core/sensor.py
+
 SMRT_sensor_list = "passive(frequency=[10.65e9, 18.7e9, 21e9, 36.5e9], theta=[30, 40, 50, 60])"
+# Electromagnetic model of the snow (solver: DORT). Matters for layers denser
+# than about 458 kg m-3 (half the ice density), see Picard et al. 2022,
+# doi:10.5194/tc-16-3861-2022:
+# "iba": IBA. Not valid for those layers (SMRT warns)
+# "iba_dense": IBA modelling those layers as air in ice. Tb and backscatter
+#   jump when a layer crosses 458 kg m-3
+# "symsce_torquato21": symmetric SCE, valid and continuous at all
+#   densities, but different from IBA at all densities (e.g. -20 to -40 K)
+# ATTENTION this is very experimental as it still uses DORT solver (!!)
+SMRT_emmodel = "iba"
+
+# Soil under the snow, permittivity from Dobson85/Peplinski95: 
+# soil_wegmuller for passive sensors, iem_fung92 (rough-surface backscatter) for active.
+# The soil temperature is not set here: FSM2 uses its first soil layer, and
+# SNOWPACK 273.15 K
+SMRT_soil = {
+    "moisture": 0.20435,  # volumetric (m3 m-3)
+    "sand": 0.6,  # fraction
+    "clay": 0.3,  # fraction
+    "drymatter": 1100,  # kg m-3
+    "roughness_rms": 5e-3,  # m
+    "corr_length": 5e-2,  # m, surface correlation length (active only)
+}
 
 # -----------------------------------
 # Export option

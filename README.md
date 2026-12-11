@@ -89,17 +89,24 @@ Additionally it is possible to store the ensembles generated for each cell. This
 
 ### Usage
 
+#### Branches
+- `main`: stable versions. Each release is tagged (`vX.Y.Z`) and archived in [Zenodo](https://doi.org/10.5281/zenodo.7014569).
+- `dev`: development version (default branch). Pull requests should target `dev`.
+
+To get the latest stable version: `git clone -b main https://github.com/ealonsogzl/MuSA.git`, or download a [release](https://github.com/ealonsogzl/MuSA/releases).
+
 MuSA runs natively on GNU/Linux, macOS and Windows. MuSA relies on python3 with the usual scientific libraries (numpy, pandas, scipy...) and netCDF4 installed. You will also need to have gfortran in the path (or installed in the active conda environment). The easiest way to do this is to generate a dedicated conda environment with the [MuSAenv.yml](MuSAenv.yml) file of the repository. The same file works on every platform and already includes gfortran:
 
 ```
 conda env create --file=MuSAenv.yml
 ```
 
-The environment includes everything MuSA needs, including `mpi4py` for MPI runs and [SMRT](https://github.com/smrt-model/smrt) (`run_smrt = True`). To use [helpers/plot_example.py](helpers/plot_example.py) also install matplotlib:
+The default environment installs the core dependencies and `mpi4py` for MPI runs. It does not include [SMRT](https://github.com/smrt-model/smrt) or matplotlib. To add them, change the last line of [MuSAenv.yml](MuSAenv.yml) and re-create the environment: 
 
-```
-conda install --name MuSA -c conda-forge matplotlib-base
-```
+- `- -e .`: default, no SMRT or matplotlib
+- `- -e .[smrt]`: includes SMRT (also set `run_smrt = True` in `config.py`)
+- `- -e .[plot]`: includes matplotlib, needed for [helpers/plot_example.py](helpers/plot_example.py)
+- `- -e .[all]`: include all optional dependencies
 
 Then for running MuSA simply, on every platform:
 
@@ -137,6 +144,24 @@ python main.py
 ```
 
 With `parallelization = "HPC.array"`, `pre_main_spatial.py` takes two arguments, the number of tasks and the task id (from 1): `python pre_main_spatial.py 1 1` generates all the prior maps in one process, and running `python pre_main_spatial.py njobs task_id` in `njobs` tasks splits the DA windows among them.
+
+#### Tests
+The [tests](tests) folder checks MuSA with the example of the repository (no extra packages needed). The fast tests take a few seconds:
+
+```
+conda activate MuSA
+python -m unittest discover -s tests -v
+```
+
+GitHub runs them on every push to `dev` or `main` and on every pull request ([workflow](.github/workflows/tests.yml)).
+
+Complete runs of every implementation (several minutes; FSM2 needs gfortran), compared with [reference values](tests/reference_results.json):
+
+```
+MUSA_FULL_TESTS=1 python -m unittest discover -s tests -v
+```
+
+If a change is meant to change the results, check it and then update the reference values with `MUSA_FULL_TESTS=1 MUSA_UPDATE_REFERENCE=1 python -m unittest tests.test_runs`.
 
 ### How to cite and license
 This software is licensed under the GNU General Public License v3.0 (GPL-3.0).

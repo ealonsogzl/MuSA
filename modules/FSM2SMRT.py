@@ -9,36 +9,60 @@ import pandas as pd
 import numpy as np
 import config as cfg
 from modules.threading_utils import threadpool_limits_safe
-from smrt import make_snowpack, make_model, make_soil, sensor_list
+from smrt import make_snowpack
+import modules.smrt_utils as su
+
+
+# FSM2 soil layers: MuSA does not set Dzsoil, so FSM2 uses its default 4
+N_SOIL = 4
+
+
+def _columns(name, n):
+    return ["{}{}".format(name, i) for i in range(1, n + 1)]
+
+
+def layer_columns():
+    """
+    Per-layer outputs of FSM2 and FSM2mem for SMRT, in the order of
+    FSM2_OUTPUT.F90: len(Dzsnow) snow layers and N_SOIL soil layers.
+    """
+    nsnow = len(cfg.Dzsnow)
+    return (
+        _columns("Rgrn", nsnow)
+        + _columns("Tsoil", N_SOIL)
+        + _columns("Tsnow", nsnow)
+        + _columns("Vsmc", N_SOIL)
+        + _columns("Dsnw", nsnow)
+        + _columns("Sice", nsnow)
+        + _columns("Sliq", nsnow)
+    )
 
 
 def run_SMRT(rows, statedataframe, k):
 
     results_list = []
-    names = return_col_names()  # also without observation rows
+    sensor = su.get_sensor()
+    names = su.column_names(sensor)  # also without observation rows
+    nsnow = len(cfg.Dzsnow)
 
     for row in rows:
 
         # Snowpack
-        Rgrn = statedataframe[["Rgrn1", "Rgrn2", "Rgrn3"]].values[
-            row
-        ]  # now layer grain radius
-        Dsnw = statedataframe[["Dsnw1", "Dsnw2", "Dsnw3"]].values[
-            row
-        ]  # snow thikness
-        lWE = statedataframe[["Sliq1", "Sliq2", "Sliq3"]].values[
-            row
-        ]  # liq water
-
-        sWE = statedataframe[["Sice1", "Sice2", "Sice3"]].values[row]  # ice
+        # layer grain radius
+        Rgrn = statedataframe[_columns("Rgrn", nsnow)].values[row]
+        # snow thickness
+        Dsnw = statedataframe[_columns("Dsnw", nsnow)].values[row]
+        # liquid water
+        lWE = statedataframe[_columns("Sliq", nsnow)].values[row]
+        # ice
+        sWE = statedataframe[_columns("Sice", nsnow)].values[row]
         SWE = lWE + sWE
 
         with warnings.catch_warnings():  # This warning is necesary
             warnings.simplefilter("ignore")
             rhosnw = SWE / Dsnw  # density
-        tsnow = statedataframe[["Tsnow1", "Tsnow2", "Tsnow3"]].values[
-            row
-        ]  # snot temperature
+        # snow temperature
+        tsnow = statedataframe[_columns("Tsnow", nsnow)].values[row]
 
         # Remove empty layers y any
         Rgrn = Rgrn[~np.isnan(rhosnw)]
@@ -49,15 +73,8 @@ def run_SMRT(rows, statedataframe, k):
         tsnow = tsnow[~np.isnan(rhosnw)]
         rhosnw = rhosnw[~np.isnan(rhosnw)]
 
-        # Soil
-        Tsoil = statedataframe[
-            ["Tsoil1", "Tsoil2", "Tsoil3", "Tsoil4"]
-        ].values[
-            row
-        ]  # soil temperature
-        Vsmc = statedataframe[["Vsmc1", "Vsmc2", "Vsmc3", "Vsmc4"]].values[
-            row
-        ]  # QUIARESTO DE LA SALIDA
+        # Soil temperature (the substrate takes the top layer)
+        Tsoil = statedataframe[_columns("Tsoil", N_SOIL)].values[row]
 
         # prepare inputs
         thickness = list(Dsnw)
@@ -65,16 +82,7 @@ def run_SMRT(rows, statedataframe, k):
         temperature = tsnow
         density = rhosnw
 
-        substrate = make_soil(
-            "soil_wegmuller",
-            "soil_permittivity_dobson85_peplinski95",
-            temperature=Tsoil[0],
-            moisture=0.20435,
-            sand=0.6,
-            clay=0.3,
-            drymatter=1100,
-            roughness_rms=5e-3,
-        )
+        substrate = su.make_substrate(sensor, temperature=Tsoil[0])
 
         # SMRT requires the temperature of snow layer to be 273.15
         # or higher if there is liquid water in the snowpack. Since we are in
@@ -96,53 +104,14 @@ def run_SMRT(rows, statedataframe, k):
             substrate=substrate,
         )
 
-        # create the sensor
-        radiometer_str = "sensor_list.{cfgsensorlist}".format(
-            cfgsensorlist=cfg.SMRT_sensor_list
-        )
-        radiometer = eval(radiometer_str)
         # create the model
-        m = make_model("iba", "dort")
+        m = su.make_em_model(snowpack)
         # run the model
         with threadpool_limits_safe(limits=cfg.numpy_threads, user_api="blas"):
-            result = m.run(radiometer, snowpack, parallel_computation="none")
-
-        # outputs
-        # same order as the column names: frequency, theta, polarization
-        # SMRT drops the dimensions of length 1 (a single frequency, angle
-        # or polarization), so they are restored before transposing
-        result = result.Tb()
-        for dim, values in (
-            ("frequency", radiometer.frequency),
-            ("theta", radiometer.theta_deg),
-            ("polarization", radiometer.polarization),
-        ):
-            if dim in result.dims:
-                continue
-            if dim in result.coords:  # kept as a scalar coordinate
-                result = result.expand_dims(dim)
-            else:
-                result = result.expand_dims({dim: np.atleast_1d(values)})
-        result = result.transpose("frequency", "theta", "polarization")
-        # SMRT always returns V before H; keep the sensor order, as in
-        # return_col_names (the state columns are relabelled by position)
-        result = result.sel(
-            polarization=list(np.atleast_1d(radiometer.polarization))
-        )
-
-        # Flatten the array
-        flat_values = result.values.flatten()
-
-        # Convert to numpy arrays
-        flat_values = np.array(flat_values)
-        names = [
-            f"{int(round(f/1e9))}{p}_i{int(round(t))}"
-            for f in result.frequency.values
-            for t in result.theta.values
-            for p in result.polarization.values
-        ]
-
-        results_list.append(flat_values)
+            result = m.run(sensor, snowpack, parallel_computation="none")
+        
+        # outputs, in the order of the column names        
+        results_list.append(su.result_values(result, sensor))
 
     # store results
     results_df = pd.DataFrame(
@@ -159,18 +128,4 @@ def run_SMRT(rows, statedataframe, k):
 
 def return_col_names():
 
-    # create the sensor
-    radiometer_str = "sensor_list.{cfgsensorlist}".format(
-        cfgsensorlist=cfg.SMRT_sensor_list
-    )
-    radiometer = eval(radiometer_str)
-
-    names = [
-        f"{int(round(f/1e9))}{p}_i{int(round(t))}"
-        # atleast_1d: SMRT stores a single frequency as a scalar
-        for f in np.atleast_1d(radiometer.frequency)
-        for t in np.atleast_1d(radiometer.theta_deg)
-        for p in np.atleast_1d(radiometer.polarization)
-    ]
-
-    return names
+    return su.column_names(su.get_sensor())

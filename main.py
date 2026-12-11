@@ -8,20 +8,13 @@ import modules.internal_fns as ifn
 import modules.spatialMuSA as spM
 import config as cfg
 
-if cfg.numerical_model == "FSM2":
-    import modules.fsm_tools as model
-elif cfg.numerical_model == "FSM2mem":
-    import modules.fsm2_mem_tools as model
-elif cfg.numerical_model == "dIm":
-    import modules.dIm_tools as model
-elif cfg.numerical_model == "snow17":
-    import modules.snow17_tools as model
-elif cfg.numerical_model == "SNOWPACK":
-    import modules.snowpack_tools as model
-else:
-    raise Exception("Model not implemented")
+from modules.models import import_model
+
+model = import_model()
 import numpy as np
+import os
 import sys
+import uuid
 
 if cfg.parallelization == "multiprocessing":
     import multiprocessing as mp
@@ -121,6 +114,7 @@ def MuSA():
             HPC_task_number = int(sys.argv[1])
             nprocess = int(sys.argv[2])
             HPC_task_id = int(sys.argv[3]) - 1
+            ifn.check_hpc_task(HPC_task_number, HPC_task_id)
 
             ids = np.arange(0, grid.shape[0])
             ids = ids % HPC_task_number == HPC_task_id
@@ -165,6 +159,7 @@ def MuSA():
             HPC_task_number = int(sys.argv[1])
             nprocess = int(sys.argv[2])
             HPC_task_id = int(sys.argv[3]) - 1
+            ifn.check_hpc_task(HPC_task_number, HPC_task_id)
 
             ids = ids % HPC_task_number == HPC_task_id
 
@@ -182,6 +177,11 @@ def MuSA():
             # get timestep of GSC maps
             ini_DA_window = spM.domain_steps()
 
+            # step = len(ini_DA_window): only collect_results was left
+            if cfg.restart_run and prev_step > len(ini_DA_window):
+                print("The simulation already finished, nothing to restart")
+                return None
+
             # DA_loop
             # create a pool inside each task
             # this enumerate is unnecesary
@@ -189,6 +189,8 @@ def MuSA():
 
                 if cfg.restart_run and step < prev_step:
                     continue
+                # A restart from here creates the prior ensembles again
+                logging.info(f"step: {step} - j: 0")
 
                 # create prior Ensembles
                 inputs = [
@@ -206,7 +208,8 @@ def MuSA():
 
                 for j in range(cfg.max_iterations):  # Run spatial assim
 
-                    if cfg.restart_run and j < prev_j:
+                    # only the iterations of the step that was interrupted
+                    if cfg.restart_run and step == prev_step and j < prev_j:
                         continue
                     # add info to log
                     logging.info(f"step: {step} - j: {j}")
@@ -234,8 +237,12 @@ def MuSA():
             if HPC_task_id != 0:
                 return None
             else:
+                # all the windows done: a restart_run only collects
+                logging.info(f"step: {len(ini_DA_window)} - j: 0")
                 inputs = [grid[:, 0], grid[:, 1]]
                 ifn.safe_pool(spM.collect_results, inputs, nprocess)
+                # Finished: a restart_run has nothing left to do
+                logging.info(f"step: {len(ini_DA_window) + 1} - j: 0")
 
         elif cfg.parallelization == "multiprocessing":
 
@@ -264,6 +271,11 @@ def MuSA():
             # get timestep of GSC maps
             ini_DA_window = spM.domain_steps()
 
+            # step = len(ini_DA_window): only collect_results was left
+            if cfg.restart_run and prev_step > len(ini_DA_window):
+                print("The simulation already finished, nothing to restart")
+                return None
+
             # DA loop
             iteration_sims = list()
             count = 0
@@ -271,6 +283,8 @@ def MuSA():
 
                 if cfg.restart_run and step < prev_step:
                     continue
+                # A restart from here creates the prior ensembles again
+                logging.info(f"step: {step} - j: 0")
 
                 # create prior Ensembles
                 inputs = [
@@ -298,7 +312,8 @@ def MuSA():
 
                 for j in range(cfg.max_iterations):  # Run spatial assim
 
-                    if cfg.restart_run and j < prev_j:
+                    # only the iterations of the step that was interrupted
+                    if cfg.restart_run and step == prev_step and j < prev_j:
                         continue
                     # add info to log
                     logging.info(f"step: {step} - j: {j}")
@@ -336,7 +351,11 @@ def MuSA():
 
             inputs = [grid[:, 0], grid[:, 1], [iteration_sims] * len(ids)]
 
+            # all the windows done: a restart_run only collects
+            logging.info(f"step: {len(ini_DA_window)} - j: 0")
             ifn.safe_pool(spM.collect_results, inputs, nprocess)
+            # Finished: a restart_run has nothing left to do
+            logging.info(f"step: {len(ini_DA_window) + 1} - j: 0")
 
     else:
         raise Exception("Choose an available implementation")
@@ -364,12 +383,17 @@ if __name__ == "__main__":
     check_platform()
     ifn.pre_cheks()
 
+    # Id of this run (process), for the forcing copies of Spatial_propagation
+    # (internal_fns.read_intermediate_forcing)
+    os.environ["MUSA_RUN_ID"] = uuid.uuid4().hex[:12]
+
     try:
         MuSA()
     except Exception:
-        if (
-            cfg.implementation == "Spatial_propagation"
-            and cfg.parallelization == "HPC.array"
-        ):
+        # The other tasks may be waiting for this one (spatial ensembles or,
+        # in task 0, the FSM2 binary)
+        if cfg.parallelization == "HPC.array":
             spM.mark_failed_task(sys.argv[3])
         raise
+    finally:
+        ifn.remove_run_forcing()

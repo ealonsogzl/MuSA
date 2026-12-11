@@ -1,0 +1,29 @@
+# Fast tests of MuSA (README, Tests) on every push to dev or main and on
+# every pull request, with the conda environment of MuSAenv.yml
+name: tests
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:  # "Run workflow" button in the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  fast-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -el {0}  # login shell: activates the conda environment
+    steps:
+      - uses: actions/checkout@v7
+      - uses: conda-incubator/setup-miniconda@v4
+        with:
+          miniforge-version: latest
+          environment-file: MuSAenv.yml
+          activate-environment: MuSA
+      - name: Fast tests
+        run: python -m unittest discover -s tests -v

@@ -14,18 +14,10 @@ from scipy.linalg import sqrtm
 import config as cfg
 import constants as cnt
 
-if cfg.numerical_model == "FSM2":
-    import modules.fsm_tools as model
-elif cfg.numerical_model == "FSM2mem":
-    import modules.fsm2_mem_tools as model
-elif cfg.numerical_model == "dIm":
-    import modules.dIm_tools as model
-elif cfg.numerical_model == "snow17":
-    import modules.snow17_tools as model
-elif cfg.numerical_model == "SNOWPACK":
-    import modules.snowpack_tools as model
-else:
-    raise Exception("Model not implemented")
+from modules.models import import_model
+
+model = import_model()
+import modules.results as res
 import modules.met_tools as met
 from sklearn.gaussian_process import GaussianProcessRegressor
 import sklearn.gaussian_process.kernels as krn
@@ -385,9 +377,11 @@ def AMIS(obs, pred, R, prim, pric, propm, propc, props):
     else:
         raise Exception("R must be a scalar, m x 1 vector.")
     with threadpool_limits_safe(limits=cfg.numpy_threads, user_api="blas"):
-        cy = np.linalg.det(2 * np.pi * np.diag(R)) ** (-0.5)
-        c0 = np.linalg.det(2 * np.pi * pric) ** (-0.5)
-        b = cy * c0
+        # log of the normalising constants: det(2*pi*diag(R)) underflows
+        # (or overflows) with a few hundred observations in the window
+        log_cy = -0.5 * np.sum(np.log(2 * np.pi * R))
+        log_c0 = -0.5 * np.linalg.slogdet(2 * np.pi * pric)[1]
+        log_b = log_cy + log_c0
 
         phi = np.zeros([Ne, Nl])  # negative log of target
         lsepsi = np.zeros([Ne, Nl])  # logsumexp of the DM proposal
@@ -418,7 +412,7 @@ def AMIS(obs, pred, R, prim, pric, propm, propc, props):
             lsepsiell = psijx + np.log(np.sum(np.exp(psijs), 1))
             lsepsi[:, ell] = lsepsiell
 
-        logwt = np.log(b) - phi - lsepsi
+        logwt = log_b - phi - lsepsi
         logwt = logwt.flatten("F")  # Purposely flattening column major order
         lwtx = np.max(logwt)
         lselwt = lwtx + np.log(np.sum(np.exp(logwt - lwtx)))
@@ -486,7 +480,21 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
             C0 = ct.cov_nearest(C0, method="clipped")
 
     Id = np.eye(Np)
-    # import pdb; pdb.set_trace()
+
+    # The likelihood only needs the predictions until the last observation of
+    # the window: the chain runs the model until then (the same predictions
+    # and chain, shorter runs). Not with add_dynamic_noise: it draws one
+    # random number per timestep, so the chain would change
+    obs_rows = np.reshape(
+        Ensemble.observations, (len(Ensemble.observations), -1)
+    )
+    obs_rows = np.flatnonzero(~np.isnan(obs_rows).all(axis=1))
+    n_run = len(Ensemble.forcing)
+    if obs_rows.size and not cfg.add_dynamic_noise:
+        n_run = obs_rows[-1] + 1
+    forcing_run = Ensemble.forcing.iloc[:n_run]
+    observations_run = Ensemble.observations[:n_run]
+    errors_run = Ensemble.errors[:n_run]
 
     accepted = 0
     for nsteps in range(chain_len):
@@ -498,7 +506,7 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
         # run the model
         # create forcing candidate
         forcing_mcmcstep, noise_mcmc = met.perturb_parameters(
-            Ensemble.forcing, noise=phip.T, update=True
+            forcing_run, noise=phip.T, update=True
         )
         phip = transform_space(phip.T, "to_normal").T
 
@@ -526,7 +534,7 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
 
         mcmc_step_simulations = get_predictions([state_tmp], cfg.var_to_assim)
         _, predicted_step, _ = tidy_obs_pred_rcov(
-            mcmc_step_simulations, Ensemble.observations, Ensemble.errors
+            mcmc_step_simulations, observations_run, errors_run
         )
 
         nll = negloglik(
@@ -771,7 +779,7 @@ def residual_resample(weights):
 
     # use multinormal resample on the residual to fill up the rest. This
     # maximizes the variance of the samples
-    residual = weights - num_copies  # get fractional part
+    residual = N * np.asarray(weights) - num_copies  # get fractional part
     residual /= sum(residual)  # normalize
     cumulative_sum = np.cumsum(residual)
     cumulative_sum[-1] = 1.0  # avoid round-off errors: ensures sum is one
@@ -881,7 +889,7 @@ def get_predictions(list_state, var_to_assim):
     predicted = []
 
     for var in var_to_assim:
-        assim_idx = model.get_var_state_position(var)
+        assim_idx = res.get_var_state_position(var)
 
         predicted_tmp = [
             list_state[x].iloc[:, assim_idx].to_numpy()
@@ -954,7 +962,7 @@ def get_OL_vars(Ensemble, var_to_assim):
 
     for var in var_to_assim:
 
-        assim_idx = model.get_var_state_position(var)
+        assim_idx = res.get_var_state_position(var)
         OL_tmp = OL_state.iloc[:, assim_idx].to_numpy()
 
         OL.append(OL_tmp)
@@ -1186,10 +1194,10 @@ def implement_assimilation(Ensemble, step):
                 resampled_particles = resampled_indexes(wgth)
                 Ensemble.resample(resampled_particles, do_res=j != 0)
 
-                # get resampled parameters
-                thetaprop = get_parameters(Ensemble, j)
-                # transform to normal space
-                thetaprop = transform_space(thetaprop, "to_normal")
+                # resampled parameters of this proposal (normal space). Not
+                # get_parameters: resample does not resample noise_iter
+                # (the proposal of the iterations j > 0) for ProPBS
+                thetaprop = proposal[:, resampled_particles]
                 diversity = Neff / Ensemble.members
                 # Calculate the mean vector of the proposed parameter ensemble
                 thetapropm = np.mean(thetaprop, axis=1)

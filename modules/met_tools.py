@@ -29,6 +29,20 @@ def pp_psychrometric(ta2, rh2, precc, ret_fr=False):
     rh2 = np.broadcast_to(rh2, shape).reshape(-1)
     precc = np.broadcast_to(precc, shape).reshape(-1)
 
+    # Without precipitation both phases are 0: solve only the other
+    # timesteps (most of them are dry). Every timestep is computed on its
+    # own, so the results are the same. Non-finite inputs keep their NaN.
+    if not ret_fr:
+        wet = ~((precc == 0) & np.isfinite(ta2) & np.isfinite(rh2))
+        if not wet.all():
+            liquid_prec = np.zeros(precc.shape)
+            solid_prec = np.zeros(precc.shape)
+            if wet.any():
+                liquid_prec[wet], solid_prec[wet] = pp_psychrometric(
+                    ta2[wet], rh2[wet], precc[wet]
+                )
+            return liquid_prec.reshape(shape), solid_prec.reshape(shape)
+
     tc = ta2 - cnt.KELVING_CONVER
 
     # Latent heat [J kg-1]
@@ -147,8 +161,10 @@ def pp_temp_thld_log(ta2, precc):
     thres_prec = 273.689  # Threshold where 50% falls as rain/snow
     # Parameter influencing the temperature range with mixed precipitation
 
-    Tp = (ta2 - thres_prec) / m_prec
-    p_multi = np.exp(Tp) / (1 + np.exp(Tp))
+    Tp = (np.asarray(ta2, dtype=np.float64) - thres_prec) / m_prec
+    # expit(Tp) = exp(Tp) / (1 + exp(Tp)) without overflow: with the float32
+    # forcing, exp(Tp) was inf above ~300.75 K and the phases were NaN
+    p_multi = expit(Tp)
 
     liquid_prec = p_multi * precc
     solid_prec = precc - liquid_prec
@@ -203,6 +219,62 @@ def gexpit(xt, bPmin, bPmax):
     
     xs = expit(xt)
     return (bPmax - bPmin) * xs + bPmin
+
+
+# How each forcing variable is perturbed in a physically sensible way:
+# rates (non-negative) are multiplied, the rest are shifted
+PERTURBATION_KIND = {
+    "Prec": "multiplicative",
+    "SW": "multiplicative",
+    "Ua": "multiplicative",
+    "Ta": "additive",
+    "LW": "additive",
+    "RH": "additive",
+    "Ps": "additive",
+}
+
+
+def check_perturbation_strategies():
+    """
+    Warnings when perturbation_strategy does not fit the errors of
+    constants.py (they are designed for one strategy per variable), e.g. a
+    multiplicative factor around 0 or a temperature that is multiplied.
+    Without them the run goes on with a nonsense forcing.
+    """
+    rng = np.random.default_rng(0)  # own generator: the results do not change
+    messages = []
+    pairs = zip(cfg.vars_to_perturbate, cfg.perturbation_strategy)
+    for var, strategy in pairs:
+        if var not in cnt.mean_errors or var not in cnt.sd_errors:
+            continue  # clear error later (perturb_parameters)
+        mult = strategy in ("lognormal", "logitnormal_mult")
+        used = "multiplicative" if mult else "additive"
+        kind = PERTURBATION_KIND.get(var)
+        if kind and kind != used:
+            messages.append(
+                "{} is perturbed with {} ({}), {} expected".format(
+                    var, strategy, used, kind
+                )
+            )
+            continue
+        if not mult:
+            continue
+        z = rng.normal(cnt.mean_errors[var], cnt.sd_errors[var], 10000)
+        if strategy == "lognormal":
+            factor = np.exp(z)
+        elif var in cnt.lower_bounds and var in cnt.upper_bounds:
+            factor = gexpit(z, cnt.lower_bounds[var], cnt.upper_bounds[var])
+        else:
+            continue
+        p5, p50, p95 = np.percentile(factor, [5, 50, 95])
+        if p5 <= 0 or not 1 / 3 <= p50 <= 3:
+            messages.append(
+                "{} is multiplied by a factor from {:.2g} to {:.2g} (median "
+                "{:.2g}, 5-95 %) with {} and constants.py".format(
+                    var, p5, p95, p50, strategy
+                )
+            )
+    return messages
 
 
 def create_noise(perturbation_strategy, n_steps, mean, std_dev, var):
@@ -371,6 +443,21 @@ def perturb_parameters(
                         perturbation_strategy""")
     if update and len(vars_to_perturbate) != len(noise):
         raise Exception("""Something wrong with kalman noise""")
+
+    # Clear messages instead of a KeyError
+    for var_tmp in vars_to_perturbate:
+        if var_tmp not in forcing_copy.columns:
+            raise Exception(
+                "vars_to_perturbate: {} is not an input of {} ({})".format(
+                    var_tmp, cfg.numerical_model, list(forcing_copy.columns)
+                )
+            )
+        if var_tmp not in mean_errors or var_tmp not in sd_errors:
+            raise Exception(
+                "vars_to_perturbate: add {} to mean_errors and sd_errors "
+                "(and upper_bounds, lower_bounds and dyn_noise) in "
+                "constants.py".format(var_tmp)
+            )
 
     # Loop over perturbation vars
     for idv in range(len(vars_to_perturbate)):

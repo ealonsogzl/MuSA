@@ -42,18 +42,10 @@ import modules.filters as flt
 from modules.mds import landmark_MDS
 from modules.internal_class import SnowEnsemble
 
-if cfg.numerical_model == "FSM2":
-    import modules.fsm_tools as model
-elif cfg.numerical_model == "FSM2mem":
-    import modules.fsm2_mem_tools as model
-elif cfg.numerical_model == "dIm":
-    import modules.dIm_tools as model
-elif cfg.numerical_model == "snow17":
-    import modules.snow17_tools as model
-elif cfg.numerical_model == "SNOWPACK":
-    import modules.snowpack_tools as model
-else:
-    raise Exception("Model not implemented")
+from modules.models import import_model
+
+model = import_model()
+import modules.results as res
 from statsmodels.stats.weightstats import DescrStatsW
 from fnmatch import fnmatchcase
 from modules.threading_utils import threadpool_limits_safe
@@ -202,8 +194,8 @@ def get_topo_arr():
     X = np.tile(x, (len(y), 1)) * cfg.DEM_res
     Y = np.tile(y, (len(x), 1)).T * cfg.DEM_res
 
-    # Slope
-    px, py = np.gradient(dem_arr, 1)
+    # Slope (gradient per metre, not per cell)
+    px, py = np.gradient(dem_arr, cfg.DEM_res)
     slope = np.sqrt(px**2 + py**2)
     slope = np.degrees(np.arctan(slope))
 
@@ -288,6 +280,15 @@ def calculate_coords():
         mask.close()
         coords = coords[mask_value == 1, :]
 
+    if cfg.dimension_reduction in ["PCA", "LMDS"] and (
+        cfg.dim_num > coords.shape[1]
+    ):
+        raise Exception(
+            "dim_num = {dim} but only {n} topographic dimensions are used "
+            "(topographic_features): the dimension reduction needs "
+            "dim_num <= {n}".format(dim=cfg.dim_num, n=coords.shape[1])
+        )
+
     if cfg.dimension_reduction == "PCA":
 
         x_scaled = StandardScaler().fit_transform(coords)
@@ -300,6 +301,13 @@ def calculate_coords():
             int(coords.shape[0] * 0.1),
             replace=False,
         )
+        # n landmarks span at most n - 1 dimensions
+        if len(lands) <= cfg.dim_num:
+            raise Exception(
+                "LMDS takes 10% of the cells as landmarks: {n} landmarks "
+                "cannot give dim_num = {dim} dimensions. Reduce dim_num or "
+                "use PCA".format(n=len(lands), dim=cfg.dim_num)
+            )
         Dl2 = distance.cdist(coords[lands, :], coords, cfg.dist_algo)
         coords = landmark_MDS(Dl2, lands, cfg.dim_num)
 
@@ -518,43 +526,50 @@ def get_rho(prior_id):
 
     coords = calculate_coords()
 
+    # The distances are the same for every prior map: only the first one
+    # writes them (dist_0.nc, the file that is read)
+    save = int(prior_id) == 0
+
     if cfg.distance_mat_calc == "Sparse":
 
-        # create netcdf to save distances line by line
-        spatial_propagation_storage_path = cfg.spatial_propagation_storage_path
+        if save:  # create netcdf to save distances line by line
+            spatial_propagation_storage_path = (
+                cfg.spatial_propagation_storage_path
+            )
 
-        name_dist = "dist_" + str(prior_id) + ".nc"
-        name_dist = os.path.join(spatial_propagation_storage_path, name_dist)
+            name_dist = "dist_" + str(prior_id) + ".nc"
+            name_dist = os.path.join(
+                spatial_propagation_storage_path, name_dist
+            )
 
-        f = nc.Dataset(name_dist, "w", format="NETCDF4")
+            f = nc.Dataset(name_dist, "w", format="NETCDF4")
 
-        f.createDimension("Y", coords.shape[0])
-        f.createDimension("X", coords.shape[0])
+            f.createDimension("Y", coords.shape[0])
+            f.createDimension("X", coords.shape[0])
 
-        # float 64 is necesary, otherwise distance matrix is not PD
-        distnc = f.createVariable(
-            "Dist",
-            np.float64,
-            ("Y", "X"),
-            zlib=True,
-            complevel=4,
-            fletcher32=True,
-            chunksizes=(coords.shape[0], 1),
-        )
+            # float 64 is necesary, otherwise distance matrix is not PD
+            distnc = f.createVariable(
+                "Dist",
+                np.float64,
+                ("Y", "X"),
+                zlib=True,
+                complevel=4,
+                fletcher32=True,
+                chunksizes=(coords.shape[0], 1),
+            )
 
-        f.close()
+            f.close()
+
+            dist_nc = nc.Dataset(name_dist, "a")
 
         # allocate lil_mat
 
         rho_spar = lil_matrix((coords.shape[0], coords.shape[0]))
         rho_spar = [rho_spar.copy() for _ in range(len(c))]
 
-        dist_nc = nc.Dataset(name_dist, "a")
-
         # loop over rows to avoid calculate all distances
 
         for n in range(coords.shape[0]):
-            print(n)
 
             tmp_row = coords[n, :][np.newaxis, :]
 
@@ -567,10 +582,11 @@ def get_rho(prior_id):
             for nn in range(len(c)):
                 rho_spar[nn][n, :] = rho_tmp[nn]
 
-            # Saves row distances in the netcdf
-            tmp_dis[tmp_dis > max(c) * 2] = np.nan
-            dist_nc["Dist"][:, n] = tmp_dis
-        dist_nc.close()
+            if save:  # Saves row distances in the netcdf
+                tmp_dis[tmp_dis > max(c) * 2] = np.nan
+                dist_nc["Dist"][:, n] = tmp_dis
+        if save:
+            dist_nc.close()
 
         # transform frmo lil_mat to csc to perform the chol latter
         rho = [csc_array(nn) for nn in rho_spar]
@@ -579,7 +595,8 @@ def get_rho(prior_id):
         d = distance.cdist(coords, coords, cfg.dist_algo)
 
         d[d > max(c) * 2] = np.nan
-        save_distance(d, prior_id)
+        if save:
+            save_distance(d, prior_id)
 
         # Transform to sparse matrix
         rho = [csc_array(GC(d, c_par)) for c_par in c]
@@ -589,8 +606,17 @@ def get_rho(prior_id):
 
         A = cKDTree(coords)
 
+        # KDtree only has Minkowski distances: the p of dist_algo
+        p_dist = {"euclidean": 2.0, "cityblock": 1.0, "chebyshev": np.inf}
+        if cfg.dist_algo not in p_dist:
+            raise Exception(
+                "distance_mat_calc = 'KDtree' works with dist_algo "
+                "'euclidean', 'cityblock' or 'chebyshev', not '{}' (use "
+                "'Regular' or 'Sparse')".format(cfg.dist_algo)
+            )
+
         d = A.sparse_distance_matrix(
-            A, max(c) * 2, p=2.0, output_type="coo_matrix"
+            A, max(c) * 2, p=p_dist[cfg.dist_algo], output_type="coo_matrix"
         )
         # Scompute correlations01
 
@@ -604,6 +630,9 @@ def get_rho(prior_id):
             rho[i] = csc_array(rho[i])
 
         d = csc_array(d)
+
+        if not save:
+            return rho
 
         # SAVEMATRAIXHERE
         # create netcdf to save distances line by line
@@ -630,12 +659,12 @@ def get_rho(prior_id):
 
         for n in range(coords.shape[0]):
             # Save line by line, to not todense() the whole d matrix
-            print(n)
 
-            tmp_dis = d[:, [n]].todense()
-            # NOTE: this masks the current cell, but the current cell
-            # is added anyway when the neig is created
-            tmp_dis[tmp_dis == 0.0] = np.nan
+            # NaN beyond 2c, as in "Regular". Every stored pair is a
+            # neighbour, also at distance 0 (cells with the same coords)
+            col = d[:, [n]]
+            tmp_dis = np.full(coords.shape[0], np.nan)
+            tmp_dis[col.indices] = col.data
             tmp_dis[n] = 0.0  # put 0 in diagonal
 
             distnc[:, n] = tmp_dis
@@ -648,6 +677,12 @@ def get_rho(prior_id):
 
 def create_corelated_nc(prior_id):
 
+    # Seed once per prior map, as cell_assimilation does per cell. It depends
+    # only on the DA window, so the maps do not depend on how the windows are
+    # split among HPC.array tasks.
+    if cfg.seed is not None:
+        np.random.seed([cfg.seed, int(prior_id)])
+
     vars_to_perturbate = cfg.vars_to_perturbate
     perturbation_strategy = cfg.perturbation_strategy
     spatial_propagation_storage_path = cfg.spatial_propagation_storage_path
@@ -655,6 +690,15 @@ def create_corelated_nc(prior_id):
     sd_errors = cnt.sd_errors
     upper_bounds = cnt.upper_bounds
     lower_bounds = cnt.lower_bounds
+
+    # Clear message instead of a KeyError (as in met.perturb_parameters)
+    for var in vars_to_perturbate:
+        if var not in mean_errors or var not in sd_errors:
+            raise Exception(
+                "vars_to_perturbate: add {} to mean_errors and sd_errors "
+                "(and upper_bounds, lower_bounds and dyn_noise) in "
+                "constants.py".format(var)
+            )
 
     N = cfg.ensemble_members
     n_lats, n_lons = ifn.get_dims()
@@ -751,7 +795,7 @@ def create_corelated_nc(prior_id):
 
 def generate_prior_maps_onenode(ini_DA_window):
 
-    for id_win in range(len(ini_DA_window)):
+    for id_win in range(n_prior_maps(ini_DA_window)):
         create_corelated_nc(id_win)
 
 
@@ -759,7 +803,7 @@ def generate_prior_maps(GSC_filenames, ini_DA_window):
 
     # spatial_propagation_storage_path = cfg.spatial_propagation_storage_path
 
-    for id_win in range(len(ini_DA_window)):
+    for id_win in range(n_prior_maps(ini_DA_window)):
 
         create_corelated_nc(id_win)
 
@@ -787,34 +831,37 @@ def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr):
 
 
 def domain_steps():
-
-    date_ini = cfg.date_ini
-    date_end = cfg.date_end
-    season_ini_day = cfg.season_ini_day
-    season_ini_month = cfg.season_ini_month
-
-    date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
-    date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
-
-    del_t = np.asarray(
-        [
-            date_ini + dt.timedelta(hours=x)
-            for x in range(
-                int((date_end - date_ini).total_seconds() / 3600) + 1
-            )
-        ]
-    )
-    days = [date.day for date in del_t]
-    months = [date.month for date in del_t]
-    hours = [date.hour for date in del_t]
-
-    season_ini_cuts = np.argwhere(
-        (np.asarray(days) == season_ini_day)
-        & (np.asarray(months) == season_ini_month)
-        & (np.asarray(hours) == 0)
+    """
+    First timestep of each DA window, shared by all the cells: the seasons
+    (ES, IES), one window per date of dates_obs (EnKF, IEnKF) or da_DAW
+    timesteps (windows without observations in the domain join the next
+    one). The same windows as ifn.simulation_steps gives to every cell.
+    """
+    date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
+    date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
+    n_steps = len(ifn.generate_dates(date_ini, date_end))
+    dates_obs = np.asarray(
+        [d for d in ifn.get_dates_obs() if date_ini <= d <= date_end]
     )
 
-    return season_ini_cuts
+    # the windows do not depend on the observations of a cell here
+    steps = ifn.simulation_steps(np.full(n_steps, np.nan), dates_obs)
+    return steps["Assimilation_steps"][:-1]
+
+
+def new_prior_each_window():
+    """
+    ES/IES draw new prior parameters (maps) in every season; EnKF/IEnKF,
+    and every algorithm with da_DAW (as in point_scale and distributed),
+    only in the first window, and then go on with the posterior of the
+    previous window.
+    """
+    return cfg.da_algorithm in ("ES", "IES") and cfg.da_DAW is None
+
+
+def n_prior_maps(ini_DA_window):
+    """Number of prior maps (N_GSC.nc) for the DA windows."""
+    return len(ini_DA_window) if new_prior_each_window() else 1
 
 
 def prepare_forcing(lat_idx, lon_idx, step):
@@ -838,10 +885,9 @@ def get_idrow_from_cor(lat_idx, lon_idx):
     lats = np.arange(n_lats)
     lons = np.arange(n_lons)
 
-    # Genera todas las combinaciones posibles usando np.meshgrid
+    # every (lat, lon) pair
     mesh_lats, mesh_lons = np.meshgrid(lats, lons, indexing="ij")
 
-    # Combina las matrices resultantes en una única matriz de coordenadas
     grid = np.column_stack((mesh_lats.flatten(), mesh_lons.flatten()))
 
     if mask:  # If mask exists, return string if masked
@@ -904,10 +950,9 @@ def create_neigb(lat_idx, lon_idx, step, j, sim_dic=None):
     lats = np.arange(n_lats)
     lons = np.arange(n_lons)
 
-    # Genera todas las combinaciones posibles usando np.meshgrid
+    # every (lat, lon) pair
     mesh_lats, mesh_lons = np.meshgrid(lats, lons, indexing="ij")
 
-    # Combina las matrices resultantes en una única matriz de coordenadas
     grid = np.column_stack((mesh_lats.flatten(), mesh_lons.flatten()))
 
     if mask:  # If mask exists, return string if masked
@@ -1152,9 +1197,11 @@ def create_ensemble_cell(
     step,
     gsc_count,
     sim_dic=None,
-    in_mem=cfg.spatial_in_mem,
+    in_mem=None,
 ):
 
+    if in_mem is None:  # read at call time, not when importing
+        in_mem = cfg.spatial_in_mem
     real_time_restart = cfg.real_time_restart
 
     main_forcing, time_dict, observations, errors = prepare_forcing(
@@ -1242,7 +1289,11 @@ def create_ensemble_cell(
 
     # Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
 
-    if time_dict["Assimilation_steps"][step] in ini_DA_window:
+    # With real_time_restart the first window goes on with the posterior of
+    # the previous run (as in point_scale), unless ES/IES draw new maps
+    if (
+        step == 0 and not Ensemble.real_time_restart
+    ) or new_prior_each_window():
         GSC_filename = str(gsc_count) + "_GSC.nc"
 
         Ensemble.create(
@@ -1254,8 +1305,8 @@ def create_ensemble_cell(
             GSC_filename=GSC_filename,
         )
 
-    else:  # for filters
-        raise Exception("Filters not implemented yet in spatial propagation")
+    else:  # EnKF/IEnKF: posterior parameters and states of the last window
+        Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
 
     # Save space. Not possible. If save space and no local or neig obs, the
     # output would be broken
@@ -1321,7 +1372,7 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
             time.sleep(2)
         return
 
-    if j is None and step == 0:
+    if j is None:  # prior ensembles of the window
         files = glob.glob(
             os.path.join(
                 cfg.save_ensemble_path, "{step}pri*.pkl.blp".format(step=step)
@@ -1365,7 +1416,10 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
                             _remove_quietly(f)
 
                     # if end of the Kalman iterations move ensembles to results
-                    if j == cfg.max_iterations - 1:
+                    # (already there if save_ensemble_path is output_path)
+                    if j == cfg.max_iterations - 1 and not os.path.samefile(
+                        cfg.save_ensemble_path, cfg.output_path
+                    ):
                         for f in files:
                             shutil.move(f, cfg.output_path)
 
@@ -1390,10 +1444,10 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
                 )
 
 
-def spatial_assim(
-    lat_idx, lon_idx, step, j, sim_dic=None, in_mem=cfg.spatial_in_mem
-):
+def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
+    if in_mem is None:  # read at call time, not when importing
+        in_mem = cfg.spatial_in_mem
     vars_to_perturbate = cfg.vars_to_perturbate
 
     # Open cell to assim
@@ -1436,7 +1490,7 @@ def spatial_assim(
         # If file exists, continue to next
         return None
 
-    # try to update with neig inf, if any problem just copy prior
+    # try to update with neig inf (a numerical failure keeps the prior)
     try:
 
         neig_obs, neig_pred_obs, neig_r_cov, neig_lat, neig_long = (
@@ -1504,9 +1558,10 @@ def spatial_assim(
                         rho_BB=rho_predicted_obs,
                         stochastic=False,
                     )
-                # Avoid crash if there are no local obs
-                # and there is only one obs in neig
-                except Exception as ex:
+                # Numerical failure (e.g. a matrix that is not positive
+                # definite): try without localisation. Other errors are
+                # bugs and stop the run
+                except np.linalg.LinAlgError as ex:
                     print(
                         "({ex}) update fail, trying with rho=1:"
                         "{lat}:lat_idx, {lon}:lon_idx".format(
@@ -1524,14 +1579,10 @@ def spatial_assim(
 
                 updated_pars = flt.transform_space(updated_pars, "from_normal")
 
-            Ensemble.iter_update(step, updated_pars, create=True, iteration=j)
-            # As in the non-spatial IES: every iteration restarts from the
-            # end of the previous window; keep the new restarts only at the end
-            if j == cfg.max_iterations - 1:
-                Ensemble.update_iter_restarts()
-
-    except Exception as ex:  # if any error, dont update
-        # TODO: Fix this except. guess al possible errors
+    except np.linalg.LinAlgError as ex:
+        # Numerical failure also without localisation: the cell keeps the
+        # prior. Other errors (bugs, unreadable files) stop the run instead
+        # of leaving the prior silently
         print(
             "({ex}) Cell not updated: {lat}:lat_idx, {lon}:lon_idx".format(
                 lat=lat_idx, lon=lon_idx, ex=ex
@@ -1540,6 +1591,16 @@ def spatial_assim(
 
         save_space_flag = False
         Ensemble.iter_update(create=False)
+
+    # Run the members with the updated parameters out of the try: if the
+    # model fails, the ensemble is left half updated (results with NaN or a
+    # crash later), so stop as the other implementations do
+    if save_space_flag:
+        Ensemble.iter_update(step, updated_pars, create=True, iteration=j)
+        # As in the non-spatial IES: every iteration restarts from the
+        # end of the previous window; keep the new restarts only at the end
+        if j == cfg.max_iterations - 1:
+            Ensemble.update_iter_restarts()
 
     # Save updated ensemble
     if j < cfg.max_iterations - 1 and save_space_flag:
@@ -1561,6 +1622,13 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
 
     date_ini = cfg.date_ini
     date_end = cfg.date_end
+
+    filename = "cell_" + str(lat_idx) + "_" + str(lon_idx) + ".pkl.blp"
+    filename = os.path.join(cfg.output_path, filename)
+    # restart_run: cell already collected (its ensembles were removed)
+    if cfg.restart_run and os.path.isfile(filename):
+        return None
+    done_files = []  # ensembles to remove once the results are written
 
     # remove prior files
     #    rm_files = glob.glob(os.path.join(cfg.save_ensemble_path, "*pri*.blp"))
@@ -1588,9 +1656,9 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
     }
 
     # create filenames
-    DA_Results = model.init_result(time_dict["del_t"], DA=True)  # DA parameter
-    OL_Sim = model.init_result(time_dict["del_t"], OL=True)  # OL simulation
-    poste_stat = model.init_result(time_dict["del_t"])
+    DA_Results = res.init_result(time_dict["del_t"], DA=True)  # DA parameter
+    OL_Sim = res.init_result(time_dict["del_t"], OL=True)  # OL simulation
+    poste_stat = res.init_result(time_dict["del_t"])
 
     # loop over DA steps
     for step in range(len(ini_DA_window)):
@@ -1622,9 +1690,9 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         except FileNotFoundError:
             continue
 
-        # Rm de ensemble file
+        # remove the ensemble file (at the end)
         if os.path.isfile(fname):
-            os.remove(fname)
+            done_files.append(fname)
         if cfg.spatial_in_mem:
             list_of_simdic[step][fname] = None
 
@@ -1651,7 +1719,7 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
             step_results[var_p + "_noise_mean"] = noise_tmp_avg
             step_results[var_p + "_noise_sd"] = noise_tmp_sd
 
-        model.storeDA(
+        res.storeDA(
             DA_Results,
             step_results,
             Ensemble.observations,
@@ -1660,11 +1728,11 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
             step,
         )
 
-        model.store_sim(poste_stat, Ensemble, time_dict, step)
+        res.store_sim(poste_stat, Ensemble, time_dict, step)
 
     # the whole OL is stored in the last Ensemble
     try:
-        model.storeOL(OL_Sim, Ensemble, Ensemble.observations, time_dict, step)
+        res.storeOL(OL_Sim, Ensemble, Ensemble.observations, time_dict, step)
     except NameError:
         pass
 
@@ -1673,11 +1741,6 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         **{"DA_Results": DA_Results, "OL_Sim": OL_Sim},
         **{key + "_Post": poste_stat[key] for key in stat_name_list},
     }
-
-    filename = "cell_" + str(lat_idx) + "_" + str(lon_idx) + ".pkl.blp"
-    filename = os.path.join(cfg.output_path, filename)
-
-    ifn.io_write(filename, ifn.downcast_output(cell_data))
 
     # Save ensemble
     if cfg.save_ensemble:
@@ -1694,3 +1757,8 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         Ensemble.origin_state = pd.DataFrame()
         Ensemble.state_membres = [0 for i in range(Ensemble.members)]
         ifn.io_write(name_restart, Ensemble)
+
+    # The results last: with them the cell is done (restart_run)
+    ifn.io_write(filename, ifn.downcast_output(cell_data))
+    for f in done_files:
+        os.remove(f)
