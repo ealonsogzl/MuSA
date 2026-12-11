@@ -4,7 +4,7 @@ description = "MuSA: The Multiple Snow Assimilation system"
 authors = [
     { name = "Esteban Alonso-González", email = "alonsoe@ipe.csic.es" }
 ]
-version = "2.4.1"
+version = "2.5.0"
 requires-python = ">=3.12"
 readme = "README.md"
 license = "GPL-3.0-or-later"
