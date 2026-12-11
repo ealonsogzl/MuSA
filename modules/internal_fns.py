@@ -1038,11 +1038,13 @@ def cache_forcing_arrays(
 
         for ncfile in files:
             with nc.Dataset(ncfile) as data_temp:
-                # Same values as np.ma.getdata(): _FillValue is not masked.
-                data_temp.set_auto_mask(False)
+                # _FillValue (missing data) as NaN, which forcing_check finds
                 for name in available:
                     data[name].append(
-                        data_temp.variables[name][:, lat0:lat1, lon0:lon1]
+                        np.ma.filled(
+                            data_temp.variables[name][:, lat0:lat1, lon0:lon1],
+                            np.nan,
+                        )
                     )
 
         data = {name: np.concatenate(data[name]) for name in available}
@@ -1116,7 +1118,7 @@ def nc_array_forcing(
     for ncfile in files:
         data_temp = nc.Dataset(ncfile)
         array_temp = data_temp.variables[nc_var_name][:, lat_idx, lon_idx]
-        array_temp = np.ma.getdata(array_temp)
+        array_temp = np.ma.filled(array_temp, np.nan)  # _FillValue as NaN
         array_nc.extend(array_temp)
         data_temp.close()
 

@@ -279,6 +279,31 @@ class TestChecks(unittest.TestCase):
         with config(nc_forcing_path=ifn.cfg.nc_forcing_path.rstrip("/")):
             self.assertEqual(tuple(ifn.nc_idx()), (0, 2))
 
+    def test_forcing_fill_value(self):
+        """Missing forcing (_FillValue) is NaN, so forcing_check finds it."""
+        folder = tempfile.mkdtemp()
+        for day in (1, 2):
+            name = os.path.join(folder, "forcing_{}.nc".format(day))
+            with nc.Dataset(name, "w") as ds:
+                ds.createDimension("time", 24)
+                ds.createDimension("northing", 2)
+                ds.createDimension("easting", 2)
+                var = ds.createVariable(
+                    "TEMP", "f4", ("time", "northing", "easting"),
+                    fill_value=-9999.0,
+                )
+                var[:] = 270.0
+                if day == 2:
+                    var[5, 1, 1] = -9999.0  # 2019-01-02 05:00
+        dates = ("2019-01-01 00:00", "2019-01-02 23:00")
+        block = ifn.cache_forcing_arrays(folder, 1, 1, ["TEMP"], *dates)
+        ifn._FORCING_CACHE.clear()  # also without the cache
+        single = ifn.nc_array_forcing(folder, 1, 1, "TEMP", *dates)
+        for values in (block["TEMP"], single):
+            self.assertTrue(np.isnan(values[29]))
+            self.assertEqual(np.isnan(values).sum(), 1)
+        shutil.rmtree(folder)
+
     def test_point_out_of_the_grid(self):
         with config(aws_lat=0, aws_lon=0):
             with self.assertRaisesRegex(Exception, "out of the forcing grid"):
