@@ -526,43 +526,50 @@ def get_rho(prior_id):
 
     coords = calculate_coords()
 
+    # The distances are the same for every prior map: only the first one
+    # writes them (dist_0.nc, the file that is read)
+    save = int(prior_id) == 0
+
     if cfg.distance_mat_calc == "Sparse":
 
-        # create netcdf to save distances line by line
-        spatial_propagation_storage_path = cfg.spatial_propagation_storage_path
+        if save:  # create netcdf to save distances line by line
+            spatial_propagation_storage_path = (
+                cfg.spatial_propagation_storage_path
+            )
 
-        name_dist = "dist_" + str(prior_id) + ".nc"
-        name_dist = os.path.join(spatial_propagation_storage_path, name_dist)
+            name_dist = "dist_" + str(prior_id) + ".nc"
+            name_dist = os.path.join(
+                spatial_propagation_storage_path, name_dist
+            )
 
-        f = nc.Dataset(name_dist, "w", format="NETCDF4")
+            f = nc.Dataset(name_dist, "w", format="NETCDF4")
 
-        f.createDimension("Y", coords.shape[0])
-        f.createDimension("X", coords.shape[0])
+            f.createDimension("Y", coords.shape[0])
+            f.createDimension("X", coords.shape[0])
 
-        # float 64 is necesary, otherwise distance matrix is not PD
-        distnc = f.createVariable(
-            "Dist",
-            np.float64,
-            ("Y", "X"),
-            zlib=True,
-            complevel=4,
-            fletcher32=True,
-            chunksizes=(coords.shape[0], 1),
-        )
+            # float 64 is necesary, otherwise distance matrix is not PD
+            distnc = f.createVariable(
+                "Dist",
+                np.float64,
+                ("Y", "X"),
+                zlib=True,
+                complevel=4,
+                fletcher32=True,
+                chunksizes=(coords.shape[0], 1),
+            )
 
-        f.close()
+            f.close()
+
+            dist_nc = nc.Dataset(name_dist, "a")
 
         # allocate lil_mat
 
         rho_spar = lil_matrix((coords.shape[0], coords.shape[0]))
         rho_spar = [rho_spar.copy() for _ in range(len(c))]
 
-        dist_nc = nc.Dataset(name_dist, "a")
-
         # loop over rows to avoid calculate all distances
 
         for n in range(coords.shape[0]):
-            print(n)
 
             tmp_row = coords[n, :][np.newaxis, :]
 
@@ -575,10 +582,11 @@ def get_rho(prior_id):
             for nn in range(len(c)):
                 rho_spar[nn][n, :] = rho_tmp[nn]
 
-            # Saves row distances in the netcdf
-            tmp_dis[tmp_dis > max(c) * 2] = np.nan
-            dist_nc["Dist"][:, n] = tmp_dis
-        dist_nc.close()
+            if save:  # Saves row distances in the netcdf
+                tmp_dis[tmp_dis > max(c) * 2] = np.nan
+                dist_nc["Dist"][:, n] = tmp_dis
+        if save:
+            dist_nc.close()
 
         # transform frmo lil_mat to csc to perform the chol latter
         rho = [csc_array(nn) for nn in rho_spar]
@@ -587,7 +595,8 @@ def get_rho(prior_id):
         d = distance.cdist(coords, coords, cfg.dist_algo)
 
         d[d > max(c) * 2] = np.nan
-        save_distance(d, prior_id)
+        if save:
+            save_distance(d, prior_id)
 
         # Transform to sparse matrix
         rho = [csc_array(GC(d, c_par)) for c_par in c]
@@ -622,6 +631,9 @@ def get_rho(prior_id):
 
         d = csc_array(d)
 
+        if not save:
+            return rho
+
         # SAVEMATRAIXHERE
         # create netcdf to save distances line by line
         spatial_propagation_storage_path = cfg.spatial_propagation_storage_path
@@ -647,7 +659,6 @@ def get_rho(prior_id):
 
         for n in range(coords.shape[0]):
             # Save line by line, to not todense() the whole d matrix
-            print(n)
 
             # NaN beyond 2c, as in "Regular". Every stored pair is a
             # neighbour, also at distance 0 (cells with the same coords)
