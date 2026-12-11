@@ -427,8 +427,8 @@ def model_compile():
     # Forze executable permision
     os.chmod(compile_path, 509)
 
-    bash_command = "cd " + fsm_path + " && " + "./compil.sh"
-    subprocess.call(bash_command, shell=True)
+    # Without a shell: fsm_src_path may have spaces
+    subprocess.call(["./compil.sh"], cwd=fsm_path)
 
     # Otherwise MuSA goes on and fails later when running FSM2
     if not os.path.isfile(bin_name):
