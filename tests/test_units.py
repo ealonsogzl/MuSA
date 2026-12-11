@@ -321,6 +321,17 @@ class TestChecks(unittest.TestCase):
             self.assertEqual(np.isnan(values).sum(), 1)
         shutil.rmtree(folder)
 
+    def test_repeated_dates_obs(self):
+        """Two dates in the same timestep: an observation would be lost."""
+        dates_obs = list(ifn.cfg.dates_obs)
+        # the same date, and one that goes to the next timestep (12:00)
+        for extra in ("2019-02-21 12:00", "2019-02-21 11:30"):
+            with config(dates_obs=sorted(dates_obs + [extra])):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    with self.assertRaisesRegex(Exception, "more than one"):
+                        ifn.pre_cheks()
+
     def test_renamed_observation_file(self):
         """The time of the observation files is compared with dates_obs."""
         folder = tempfile.mkdtemp()

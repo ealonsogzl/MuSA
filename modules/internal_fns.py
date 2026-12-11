@@ -186,6 +186,20 @@ def pre_cheks():
             "timestep".format(len(off_grid), off_grid[0])
         )
 
+    # Two dates in the same timestep: obs_array keeps only the last one
+    del_t = generate_dates(date_ini, date_end)
+    steps, counts = np.unique(
+        np.searchsorted(del_t, get_dates_obs()), return_counts=True
+    )
+    if (counts > 1).any():
+        raise Exception(
+            "{} timesteps get more than one date of dates_obs (first: {}): "
+            "only the observation file of the last one would be used. Remove "
+            "the repeated dates and their files".format(
+                (counts > 1).sum(), del_t[steps[counts > 1][0]]
+            )
+        )
+
     check_obs_times()
 
     # dIm and snow17 have no SMRT coupling: run_smrt was silently ignored
