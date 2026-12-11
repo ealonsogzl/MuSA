@@ -1490,7 +1490,7 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
         # If file exists, continue to next
         return None
 
-    # try to update with neig inf, if any problem just copy prior
+    # try to update with neig inf (a numerical failure keeps the prior)
     try:
 
         neig_obs, neig_pred_obs, neig_r_cov, neig_lat, neig_long = (
@@ -1558,9 +1558,10 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
                         rho_BB=rho_predicted_obs,
                         stochastic=False,
                     )
-                # Avoid crash if there are no local obs
-                # and there is only one obs in neig
-                except Exception as ex:
+                # Numerical failure (e.g. a matrix that is not positive
+                # definite): try without localisation. Other errors are
+                # bugs and stop the run
+                except np.linalg.LinAlgError as ex:
                     print(
                         "({ex}) update fail, trying with rho=1:"
                         "{lat}:lat_idx, {lon}:lon_idx".format(
@@ -1578,8 +1579,10 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
                 updated_pars = flt.transform_space(updated_pars, "from_normal")
 
-    except Exception as ex:  # if any error, dont update
-        # TODO: Fix this except. guess al possible errors
+    except np.linalg.LinAlgError as ex:
+        # Numerical failure also without localisation: the cell keeps the
+        # prior. Other errors (bugs, unreadable files) stop the run instead
+        # of leaving the prior silently
         print(
             "({ex}) Cell not updated: {lat}:lat_idx, {lon}:lon_idx".format(
                 lat=lat_idx, lon=lon_idx, ex=ex

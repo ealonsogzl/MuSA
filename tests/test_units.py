@@ -178,6 +178,61 @@ class TestSpatialWindows(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class TestSpatialAssim(unittest.TestCase):
+    """Which errors of the update leave the prior of the cell."""
+
+    def assim(self, ens_klm=None, neig_error=None):
+        """spatial_assim of cell (3, 3), first iteration; the ensemble."""
+        members = 3
+        ensemble = mock.MagicMock()
+        ensemble.observations = np.array([0.5, np.nan])
+        ensemble.members = members
+        ensemble.noise = [
+            {var: np.ones(4) for var in ifn.cfg.vars_to_perturbate}
+            for _ in range(members)
+        ]
+        neig = (np.array([0.4]), np.ones((1, members)), np.array([0.01]),
+                np.array([3]), np.array([4]))
+        rho = ([np.ones(1)] * len(ifn.cfg.vars_to_perturbate), np.ones((1, 1)))
+        updated = np.ones((len(ifn.cfg.vars_to_perturbate), members))
+        with contextlib.ExitStack() as stack:
+            patch = stack.enter_context
+            patch(config(var_to_prop=list(ifn.cfg.var_to_assim)))
+            patch(mock.patch.object(spM.glob, "glob", return_value=["ens"]))
+            patch(mock.patch.object(spM.ifn, "io_read", return_value=ensemble))
+            patch(mock.patch.object(spM.ifn, "io_write"))
+            patch(mock.patch.object(
+                spM, "get_neig_info", return_value=neig,
+                side_effect=neig_error))
+            patch(mock.patch.object(
+                spM, "generate_local_rho", return_value=rho))
+            patch(mock.patch.object(
+                spM.flt, "transform_space", side_effect=lambda x, _: x))
+            patch(mock.patch.object(
+                spM.flt, "ens_klm", side_effect=ens_klm,
+                return_value=updated))
+            patch(contextlib.redirect_stdout(io.StringIO()))
+            spM.spatial_assim(3, 3, 0, 0)
+        return ensemble
+
+    def test_bug_stops(self):
+        """A bug is not hidden as a cell without update."""
+        with self.assertRaises(KeyError):
+            self.assim(neig_error=KeyError("snd"))
+        with self.assertRaises(ValueError):
+            self.assim(ens_klm=ValueError("shapes do not match"))
+
+    def test_numerical_failure(self):
+        """LinAlgError: try without localisation, then keep the prior."""
+        fail = np.linalg.LinAlgError("not positive definite")
+        updated = np.ones((len(ifn.cfg.vars_to_perturbate), 3))
+        ensemble = self.assim(ens_klm=[fail, updated])
+        ensemble.iter_update.assert_called_once()
+        self.assertTrue(ensemble.iter_update.call_args.kwargs["create"])
+        ensemble = self.assim(ens_klm=[fail, fail])
+        ensemble.iter_update.assert_called_once_with(create=False)
+
+
 class TestSpatialWait(unittest.TestCase):
     def test_prior_without_delay(self):
         """The prior ensembles of a later window are found without waiting."""
