@@ -321,6 +321,25 @@ class TestChecks(unittest.TestCase):
             self.assertEqual(np.isnan(values).sum(), 1)
         shutil.rmtree(folder)
 
+    def test_renamed_observation_file(self):
+        """The time of the observation files is compared with dates_obs."""
+        folder = tempfile.mkdtemp()
+        try:
+            for name in glob.glob(os.path.join(ifn.cfg.nc_obs_path, "*.nc")):
+                shutil.copy(name, folder)
+            with config(nc_obs_path=folder):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    ifn.check_obs_times()
+                self.assertFalse(caught)
+                first = sorted(glob.glob(os.path.join(folder, "*.nc")))[0]
+                os.rename(first, os.path.join(
+                    folder, "zz_" + os.path.basename(first)))
+                with self.assertWarnsRegex(UserWarning, "alphabetical"):
+                    ifn.check_obs_times()
+        finally:
+            shutil.rmtree(folder)
+
     def test_point_out_of_the_grid(self):
         with config(aws_lat=0, aws_lon=0):
             with self.assertRaisesRegex(Exception, "out of the forcing grid"):

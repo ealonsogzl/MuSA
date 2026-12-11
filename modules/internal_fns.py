@@ -186,6 +186,8 @@ def pre_cheks():
             "timestep".format(len(off_grid), off_grid[0])
         )
 
+    check_obs_times()
+
     # dIm and snow17 have no SMRT coupling: run_smrt was silently ignored
     if cfg.run_smrt and import_smrt() is None:
         raise Exception(
@@ -627,6 +629,54 @@ def get_dates_obs():
         raise Exception("Bad obs date format")
 
     return dates_obs
+
+
+def check_obs_times():
+    """
+    The observation files go to dates_obs in alphabetical order. If they have
+    a time variable, warn when one of them is nearer another date of dates_obs
+    than its own (e.g. a renamed file shifts the observations).
+    """
+    files = sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc")))
+    times, names = [], []
+    for ncfile in files:
+        with nc.Dataset(ncfile) as ds:
+            time_var = ds.variables.get("time")
+            if time_var is None or not hasattr(time_var, "units"):
+                return  # files without time: nothing to compare
+            times.extend(
+                nc.num2date(
+                    time_var[:],
+                    time_var.units,
+                    getattr(time_var, "calendar", "standard"),
+                    only_use_cftime_datetimes=False,
+                    only_use_python_datetimes=True,
+                )
+            )
+            names.extend([os.path.basename(ncfile)] * len(time_var))
+
+    dates = get_dates_obs()
+    if not times or len(times) != len(dates):
+        return  # obs_array stops with another number of observations
+
+    times = np.array(times, dtype="datetime64[s]")
+    dates = np.array(dates, dtype="datetime64[s]")
+    gap = np.abs(times - dates)
+    # dates_obs are sorted: a nearer date is the previous or the next one
+    wrong = np.zeros(len(dates), dtype=bool)
+    wrong[1:] |= np.abs(times[1:] - dates[:-1]) < gap[1:]
+    wrong[:-1] |= np.abs(times[:-1] - dates[1:]) < gap[:-1]
+    if wrong.any():
+        k = np.flatnonzero(wrong)[0]
+        warnings.warn(
+            "The observation files go to dates_obs in alphabetical order, "
+            "and {} of them have a time nearer another date of dates_obs "
+            "(first: {} has {} and goes to {}). Check the names of the "
+            "files and dates_obs (or the time of the files, if it is not "
+            "the time of the observations)".format(
+                wrong.sum(), names[k], times[k], dates[k]
+            )
+        )
 
 
 def obs_array(dates_obs, lat_idx, lon_idx):
