@@ -1109,9 +1109,8 @@ def cache_forcing_arrays(
                 # _FillValue (missing data) as NaN, which forcing_check finds
                 for name in available:
                     data[name].append(
-                        np.ma.filled(
-                            data_temp.variables[name][:, lat0:lat1, lon0:lon1],
-                            np.nan,
+                        fill_nan(
+                            data_temp.variables[name][:, lat0:lat1, lon0:lon1]
                         )
                     )
 
@@ -1186,7 +1185,7 @@ def nc_array_forcing(
     for ncfile in files:
         data_temp = nc.Dataset(ncfile)
         array_temp = data_temp.variables[nc_var_name][:, lat_idx, lon_idx]
-        array_temp = np.ma.filled(array_temp, np.nan)  # _FillValue as NaN
+        array_temp = fill_nan(array_temp)  # _FillValue as NaN
         array_nc.extend(array_temp)
         data_temp.close()
 
@@ -1255,13 +1254,18 @@ def get_dims(return_ncdim=False):
     return n_lats, n_lons
 
 
-def forcing_check(forcing_df):
+def fill_nan(values):
+    """Missing values (_FillValue) as NaN, also for integer variables."""
+    # float32 stays float32; an integer variable becomes float (NaN)
+    dtype = np.result_type(values.dtype, np.float32)
+    return np.ma.filled(values.astype(dtype, copy=False), np.nan)
 
+
+def forcing_check(forcing_df):
+    """True if the forcing has missing (NaN) or infinite values."""
     if forcing_df.isnull().values.any():
         return True
-
-    else:
-        return False
+    return bool(np.isinf(forcing_df.select_dtypes("number")).values.any())
 
 
 def expand_grid():

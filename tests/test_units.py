@@ -361,21 +361,38 @@ class TestChecks(unittest.TestCase):
                 ds.createDimension("time", 24)
                 ds.createDimension("northing", 2)
                 ds.createDimension("easting", 2)
-                var = ds.createVariable(
-                    "TEMP", "f4", ("time", "northing", "easting"),
-                    fill_value=-9999.0,
-                )
-                var[:] = 270.0
-                if day == 2:
-                    var[5, 1, 1] = -9999.0  # 2019-01-02 05:00
+                # a float and an integer variable
+                for var_name, dtype in (("TEMP", "f4"), ("RH", "i4")):
+                    var = ds.createVariable(
+                        var_name, dtype, ("time", "northing", "easting"),
+                        fill_value=-9999,
+                    )
+                    var[:] = 80
+                    if day == 2:
+                        var[5, 1, 1] = -9999  # 2019-01-02 05:00
         dates = ("2019-01-01 00:00", "2019-01-02 23:00")
-        block = ifn.cache_forcing_arrays(folder, 1, 1, ["TEMP"], *dates)
-        ifn._FORCING_CACHE.clear()  # also without the cache
-        single = ifn.nc_array_forcing(folder, 1, 1, "TEMP", *dates)
-        for values in (block["TEMP"], single):
-            self.assertTrue(np.isnan(values[29]))
-            self.assertEqual(np.isnan(values).sum(), 1)
-        shutil.rmtree(folder)
+        try:
+            block = ifn.cache_forcing_arrays(
+                folder, 1, 1, ["TEMP", "RH"], *dates
+            )
+            for var_name in ("TEMP", "RH"):
+                ifn._FORCING_CACHE.clear()  # also without the cache
+                single = ifn.nc_array_forcing(folder, 1, 1, var_name, *dates)
+                for values in (block[var_name], single):
+                    self.assertTrue(np.isnan(values[29]))
+                    self.assertEqual(np.isnan(values).sum(), 1)
+            self.assertEqual(block["TEMP"].dtype, np.float32)  # unchanged
+        finally:
+            shutil.rmtree(folder)
+
+    def test_forcing_check_inf(self):
+        """Infinite forcing is found as missing forcing."""
+        import pandas as pd
+
+        forcing = pd.DataFrame({"year": [2019] * 3, "Ta": [270.0, 271, 272]})
+        self.assertFalse(ifn.forcing_check(forcing))
+        forcing.loc[1, "Ta"] = np.inf
+        self.assertTrue(ifn.forcing_check(forcing))
 
     def test_repeated_dates_obs(self):
         """Two dates in the same timestep: an observation would be lost."""
