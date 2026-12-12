@@ -1240,8 +1240,8 @@ def create_ensemble_cell(
     if ifn.forcing_check(main_forcing):
         # The other cells would wait forever for the ensemble of this one
         raise Exception(
-            "NA's found in: {},{}. Spatial_propagation needs the forcing "
-            "of every cell of the mask".format(lat_idx, lon_idx)
+            "NA's or inf found in: {},{}. Spatial_propagation needs the "
+            "forcing of every cell of the mask".format(lat_idx, lon_idx)
         )
 
     if step == 0:

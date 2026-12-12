@@ -10,7 +10,6 @@ MuSA folder: python helpers/plot_example.py
 import os
 import sys
 
-import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
@@ -22,6 +21,24 @@ import modules.internal_fns as ifn  # noqa: E402
 name = "./DATA/RESULTS/cell_0_2.pkl.blp"
 
 
+def dates(table):
+    """Dates of a results table (daily dates with write_stat_daily)."""
+    if pd.api.types.is_datetime64_any_dtype(table["Date"]):
+        return table["Date"]
+    return pd.to_datetime(table["Date"], format="%d/%m/%Y-%H:%M")
+
+
+def band(mean, sd, fill, edge, line, label):
+    """Mean snow depth and mean +- sd (truncated at 0)."""
+    x = dates(mean)
+    lower = (mean["snd"] - sd["snd"]).clip(lower=0)
+    upper = mean["snd"] + sd["snd"]
+    plt.fill_between(x, lower, upper, color=fill)
+    plt.plot(x, lower, color=edge, lw=0.5, linestyle="dashed")
+    plt.plot(x, upper, color=edge, lw=0.5, linestyle="dashed")
+    plt.plot(x, mean["snd"], color=line, lw=1, label=label)
+
+
 def main(name):
     output = ifn.io_read(name)
 
@@ -31,87 +48,41 @@ def main(name):
     # Cells run in open loop (no observations or deterministic_OL) only
     # have the model output
     if isinstance(output, pd.DataFrame):
-        plt.plot(output["snd"], color="black", lw=0.8, label="Reference run")
+        plt.plot(dates(output), output["snd"], color="black", lw=0.8,
+                 label="Reference run")
         plt.legend(loc="center left", bbox_to_anchor=(1, 0.5))
         return
 
-    obs = output["DA_Results"]
-    ol = output["OL_Sim"]
-    sd = output["std_Post"]
-    updated = output["mean_Post"]
+    # load_prev_run: the simulation rebuilt from the previous posterior
+    if "Ensemble_mean" in output:
+        band(output["Ensemble_mean"], output["Ensemble_sd"],
+             "mediumaquamarine", "seagreen", "darkgreen", "Rebuilt")
+        plt.legend(loc="center left", bbox_to_anchor=(1, 0.5))
+        return
+
     # not in Spatial_propagation
-    prior_mean = output.get("mean_Prior")
-    prior_sd = output.get("std_Prior")
+    if output.get("mean_Prior") is not None:
+        band(output["mean_Prior"], output["std_Prior"],
+             "lightsalmon", "tomato", "red", "Open-loop")
+
+    band(output["mean_Post"], output["std_Post"],
+         "mediumaquamarine", "seagreen", "darkgreen", "Updated")
+
     # IES-MCMC and IES-MCMC_AI
     mcmc = output.get("mcmc_stat")
-
-    # Get obs positions
-    x = np.where(~np.isnan(obs["snd"]))
-    y = obs["snd"][~np.isnan(obs["snd"])]
-    ids = np.linspace(1, obs.shape[0], obs.shape[0])
-
-    # get and truncate posterior lower marging
-    minimun = updated["snd"] - sd["snd"]
-    minimun[minimun < 0] = 0
-
-    if prior_mean is not None:
-        minimun_prior = prior_mean["snd"] - prior_sd["snd"]
-        minimun_prior[minimun_prior < 0] = 0
-
-        plt.fill_between(
-            ids,
-            minimun_prior,
-            prior_mean["snd"] + prior_sd["snd"],
-            color="lightsalmon",
-        )
-        plt.plot(minimun_prior, color="tomato", lw=0.5, linestyle="dashed")
-        plt.plot(
-            prior_mean["snd"] + prior_sd["snd"],
-            color="tomato",
-            lw=0.5,
-            linestyle="dashed",
-        )
-        plt.plot(prior_mean["snd"], color="red", lw=1, label="Open-loop")
-
-    plt.fill_between(
-        ids, minimun, updated["snd"] + sd["snd"], color="mediumaquamarine"
-    )
-    plt.plot(minimun, color="seagreen", lw=0.5, linestyle="dashed")
-    plt.plot(
-        updated["snd"] + sd["snd"],
-        color="seagreen",
-        lw=0.5,
-        linestyle="dashed",
-    )
-    plt.plot(updated["snd"], color="darkgreen", lw=1, label="Updated")
-
     if mcmc is not None:
-        updatedmcmc = mcmc["mean"]
-        sdmcmc = mcmc["std"]
-        minimun_mcmc = updatedmcmc["snd"] - sdmcmc["snd"]
-        minimun_mcmc[minimun_mcmc < 0] = 0
+        band(mcmc["mean"], mcmc["std"],
+             "lightskyblue", "dodgerblue", "dodgerblue", "Updated-MCMC")
 
-        plt.fill_between(
-            ids,
-            minimun_mcmc,
-            updatedmcmc["snd"] + sdmcmc["snd"],
-            color="lightskyblue",
-        )
-        plt.plot(
-            updatedmcmc["snd"] + sdmcmc["snd"],
-            color="dodgerblue",
-            lw=0.5,
-            linestyle="dashed",
-        )
-        plt.plot(minimun_mcmc, color="dodgerblue", lw=0.5, linestyle="dashed")
-        plt.plot(
-            updatedmcmc["snd"], color="dodgerblue", lw=1, label="Updated-MCMC"
-        )
+    ol = output["OL_Sim"]
+    plt.plot(dates(ol), ol["snd"], color="black", lw=0.8,
+             label="Reference run")
 
-    plt.plot(ol["snd"], color="black", lw=0.8, label="Reference run")
+    obs = output["DA_Results"]
+    seen = obs["snd"].notna()
     plt.scatter(
-        x,
-        y,
+        dates(obs)[seen],
+        obs["snd"][seen],
         color="cornflowerblue",
         edgecolors="black",
         s=9,

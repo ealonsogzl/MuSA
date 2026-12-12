@@ -83,7 +83,7 @@ def cell_assimilation(lat_idx, lon_idx):
     main_forcing = model.forcing_table(lat_idx, lon_idx)
 
     if ifn.forcing_check(main_forcing):
-        print("NA's found in: " + str(lat_idx) + "," + str(lon_idx))
+        print("NA's or inf found in: " + str(lat_idx) + "," + str(lon_idx))
         return None
 
     # Deterministic open-loop does not need observations at all.

@@ -963,11 +963,19 @@ def _run_forcing_file(final_directory):
     return os.path.join(folder, "run_" + run_id, name)
 
 
+# Increase it when the content of the intermediate forcing changes, so
+# restart_forcing does not reuse the files of an older MuSA
+_FORCING_CACHE_VERSION = 2
+
+
 def _forcing_source():
     """What the intermediate forcing was read from (restart_forcing)."""
     return (
+        _FORCING_CACHE_VERSION,
         cfg.nc_forcing_path, cfg.date_ini, cfg.date_end, cfg.dt,
         cfg.numerical_model,
+        cfg.SOIL_T0,  # Tsoil0 of SNOWPACK
+        cfg.run_smrt,  # k of SNOWPACK
     )
 
 
@@ -980,7 +988,8 @@ def read_intermediate_forcing(final_directory, step):
             return forcing_df
         warnings.warn(
             "restart_forcing: intermediate forcing of another forcing, "
-            "period or model (or an older MuSA); reading the forcing files"
+            "period, model, SOIL_T0 or run_smrt (or an older MuSA); reading "
+            "the forcing files"
         )
     run_file = _run_forcing_file(final_directory)
     if (
@@ -1109,9 +1118,8 @@ def cache_forcing_arrays(
                 # _FillValue (missing data) as NaN, which forcing_check finds
                 for name in available:
                     data[name].append(
-                        np.ma.filled(
-                            data_temp.variables[name][:, lat0:lat1, lon0:lon1],
-                            np.nan,
+                        fill_nan(
+                            data_temp.variables[name][:, lat0:lat1, lon0:lon1]
                         )
                     )
 
@@ -1186,7 +1194,7 @@ def nc_array_forcing(
     for ncfile in files:
         data_temp = nc.Dataset(ncfile)
         array_temp = data_temp.variables[nc_var_name][:, lat_idx, lon_idx]
-        array_temp = np.ma.filled(array_temp, np.nan)  # _FillValue as NaN
+        array_temp = fill_nan(array_temp)  # _FillValue as NaN
         array_nc.extend(array_temp)
         data_temp.close()
 
@@ -1255,13 +1263,18 @@ def get_dims(return_ncdim=False):
     return n_lats, n_lons
 
 
-def forcing_check(forcing_df):
+def fill_nan(values):
+    """Missing values (_FillValue) as NaN, also for integer variables."""
+    # float32 stays float32; an integer variable becomes float (NaN)
+    dtype = np.result_type(values.dtype, np.float32)
+    return np.ma.filled(values.astype(dtype, copy=False), np.nan)
 
+
+def forcing_check(forcing_df):
+    """True if the forcing has missing (NaN) or infinite values."""
     if forcing_df.isnull().values.any():
         return True
-
-    else:
-        return False
+    return bool(np.isinf(forcing_df.select_dtypes("number")).values.any())
 
 
 def expand_grid():
