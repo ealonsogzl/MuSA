@@ -1205,6 +1205,77 @@ def nc_array_forcing(
     return array_nc
 
 
+def read_forcing(lat_idx, lon_idx, variables, parameters):
+    """
+    Forcing table of a cell (before the unit conversion of each model):
+    year, month, day and hours of the simulation, then the variables and the
+    parameters, in the given order.
+
+    variables: column -> key of forcing_var_names. Press_var_name can be
+        "from_DEM" (constant pressure from the DEM; after the Ta column).
+    parameters: column -> default value, used when <column>_var_name is not
+        in param_var_names or the variable is not in the forcing files.
+    """
+
+    def read(nc_var_name):
+        return nc_array_forcing(
+            cfg.nc_forcing_path, lat_idx, lon_idx, nc_var_name,
+            cfg.date_ini, cfg.date_end,
+        )
+
+    names = {
+        column: cfg.forcing_var_names[key] for column, key in variables.items()
+    }
+    param_names = [cfg.param_var_names.get(c + "_var_name") for c in parameters]
+
+    # Open each forcing file once and extract every variable needed
+    cache_forcing_arrays(
+        cfg.nc_forcing_path,
+        lat_idx,
+        lon_idx,
+        [
+            name for name in list(names.values()) + param_names
+            if isinstance(name, str) and name != "from_DEM"
+        ],
+        cfg.date_ini,
+        cfg.date_end,
+    )
+
+    del_t = generate_dates(
+        dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M"),
+        dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M"),
+    )
+    columns = {"year": del_t, "month": del_t, "day": del_t, "hours": del_t}
+
+    for column, name in names.items():
+        if name == "from_DEM":
+            import modules.met_tools as met  # here: circular import
+
+            with nc.Dataset(cfg.dem_path) as dem:
+                topo = dem.variables[cfg.nc_dem_varname][lat_idx, lon_idx]
+            columns[column] = np.full_like(
+                columns["Ta"], met.pres_from_dem(topo)
+            )
+        else:
+            columns[column] = read(name)
+
+    for column, default in parameters.items():
+        try:
+            columns[column] = read(cfg.param_var_names[column + "_var_name"])
+        except KeyError:  # not in param_var_names or not in the files
+            columns[column] = np.repeat(default, len(del_t))
+
+    forcing_df = pd.DataFrame(columns)
+    forcing_df["year"] = forcing_df["year"].dt.year
+    forcing_df["month"] = forcing_df["month"].dt.month
+    forcing_df["day"] = forcing_df["day"].dt.day
+    forcing_df["hours"] = forcing_df["hours"].dt.hour
+
+    check_forcing_period(len(forcing_df.index), del_t)
+
+    return forcing_df
+
+
 def nc_idx():
 
     lon = cfg.aws_lon

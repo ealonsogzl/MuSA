@@ -394,6 +394,46 @@ class TestChecks(unittest.TestCase):
         forcing.loc[1, "Ta"] = np.inf
         self.assertTrue(ifn.forcing_check(forcing))
 
+    def test_forcing_parameters(self):
+        """Parameters from the forcing files or their default value (k of
+        SMRT with k_var_name failed: strptime of a datetime)."""
+        import constants as cnt
+        import modules.fsm_tools as fsm
+
+        folder = tempfile.mkdtemp()
+        values = {"SW": 100, "LW": 300, "PRECC": 0, "TEMP": 270, "RH": 80,
+                  "UA": 2, "PRESS": 80000, "k": 0.4}
+        for day in (1, 2):
+            name = os.path.join(folder, "forcing_{}.nc".format(day))
+            with nc.Dataset(name, "w") as ds:
+                ds.createDimension("time", 24)
+                ds.createDimension("northing", 2)
+                ds.createDimension("easting", 2)
+                for var_name, value in values.items():
+                    ds.createVariable(
+                        var_name, "f4", ("time", "northing", "easting")
+                    )[:] = value
+        try:
+            with config(nc_forcing_path=folder, intermediate_path=folder,
+                        date_ini="2019-01-01 00:00",
+                        date_end="2019-01-02 23:00", run_smrt=True,
+                        save_int_forcing=False, restart_forcing=False,
+                        param_var_names={"k_var_name": "k",
+                                         "vegh_var_name": "vegh"}):
+                forcing = fsm.forcing_table(1, 1)
+            self.assertEqual(len(forcing), 48)
+            self.assertEqual(list(forcing)[:11], [
+                "year", "month", "day", "hours", "SW", "LW", "Prec", "Ta",
+                "RH", "Ua", "Ps",
+            ])
+            self.assertEqual(list(forcing)[-1], "k")
+            np.testing.assert_allclose(forcing["k"], 0.4)  # from the files
+            # not in the files, and not in param_var_names: constants.py
+            np.testing.assert_allclose(forcing["vegh"], cnt.vegh)
+            np.testing.assert_allclose(forcing["asmn"], cnt.asmn, rtol=1e-3)
+        finally:
+            shutil.rmtree(folder)
+
     def test_repeated_dates_obs(self):
         """Two dates in the same timestep: an observation would be lost."""
         dates_obs = list(ifn.cfg.dates_obs)

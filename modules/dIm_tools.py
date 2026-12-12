@@ -10,7 +10,6 @@ import os
 import constants as cnt
 import numpy as np
 import numba as nb
-import datetime as dt
 import pandas as pd
 import modules.met_tools as met
 import config as cfg
@@ -147,18 +146,15 @@ def write_dump(dump, fsm_path):
     return None
 
 
-def forcing_table(lat_idx, lon_idx, step=0):
+# Columns of the forcing table read with forcing_var_names
+FORCING_VARIABLES = {"Prec": "Precip_var_name", "Ta": "Temp_var_name"}
 
-    nc_forcing_path = cfg.nc_forcing_path
-    forcing_var_names = cfg.forcing_var_names
-    param_var_names = cfg.param_var_names
-    date_ini = cfg.date_ini
-    date_end = cfg.date_end
-    intermediate_path = cfg.intermediate_path
+
+def forcing_table(lat_idx, lon_idx, step=0):
 
     # Path to intermediate file
     final_directory = os.path.join(
-        intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
+        cfg.intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
     )
 
     # forcing already read (restart_forcing, or a previous window of this
@@ -166,80 +162,11 @@ def forcing_table(lat_idx, lon_idx, step=0):
     forcing_df = ifn.read_intermediate_forcing(final_directory, step)
     if forcing_df is None:
 
-        # Open each forcing file once and extract every variable needed by
-        # this model, instead of one full pass over the files per variable.
-        _forcing_names = [
-            forcing_var_names["Precip_var_name"],
-            forcing_var_names["Temp_var_name"],
-        ]
-        _forcing_names.extend(
-            name
-            for name in param_var_names.values()
-            if isinstance(name, str)
+        # DMF from the forcing files with param_var_names, or constants.py
+        forcing_df = ifn.read_forcing(
+            lat_idx, lon_idx, FORCING_VARIABLES, {"DMF": cnt.DMF}
         )
-        ifn.cache_forcing_arrays(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            _forcing_names,
-            date_ini,
-            date_end,
-        )
-
-        prec = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Precip_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        temp = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Temp_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        try:
-            DMF = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["DMF_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            DMF = np.repeat(cnt.DMF, len(prec))
-
-        date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
-        date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
-        del_t = ifn.generate_dates(date_ini, date_end)
-
-        forcing_df = pd.DataFrame(
-            {
-                "year": del_t,
-                "month": del_t,
-                "day": del_t,
-                "hours": del_t,
-                "Prec": prec,
-                "Ta": temp,
-                "DMF": DMF,
-            }
-        )
-
-        forcing_df["year"] = forcing_df["year"].dt.year
-        forcing_df["month"] = forcing_df["month"].dt.month
-        forcing_df["day"] = forcing_df["day"].dt.day
-        forcing_df["hours"] = forcing_df["hours"].dt.hour
-
         forcing_df = unit_conversion(forcing_df)
-
-        ifn.check_forcing_period(len(forcing_df.index), del_t)
 
         # write intermediate file to avoid re-reading the nc files
         ifn.write_intermediate_forcing(final_directory, forcing_df)

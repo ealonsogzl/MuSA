@@ -19,7 +19,6 @@ import secrets
 import pdcast as pdc
 import warnings
 import numpy as np
-import netCDF4 as nc
 import modules.internal_fns as ifn
 
 if cfg.run_smrt:
@@ -111,18 +110,23 @@ def model_remove(wd_path):
         shutil.rmtree(wd_path, ignore_errors=True)
 
 
-def forcing_table(lat_idx, lon_idx, step=0):
+# Columns of the forcing table read with forcing_var_names
+FORCING_VARIABLES = {
+    "SW": "SW_var_name",
+    "LW": "LW_var_name",
+    "Prec": "Precip_var_name",
+    "Ta": "Temp_var_name",
+    "RH": "RH_var_name",
+    "Ua": "Wind_var_name",
+    "Ps": "Press_var_name",
+}
 
-    nc_forcing_path = cfg.nc_forcing_path
-    forcing_var_names = cfg.forcing_var_names
-    param_var_names = cfg.param_var_names
-    date_ini = cfg.date_ini
-    date_end = cfg.date_end
-    intermediate_path = cfg.intermediate_path
+
+def forcing_table(lat_idx, lon_idx, step=0):
 
     # Path to intermediate file
     final_directory = os.path.join(
-        intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
+        cfg.intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
     )
 
     # forcing already read (restart_forcing, or a previous window of this
@@ -130,155 +134,17 @@ def forcing_table(lat_idx, lon_idx, step=0):
     forcing_df = ifn.read_intermediate_forcing(final_directory, step)
     if forcing_df is None:
 
-        # Open each forcing file once and extract every variable needed by
-        # this model, instead of one full pass over the files per variable.
-        _forcing_names = [
-            forcing_var_names["SW_var_name"],
-            forcing_var_names["LW_var_name"],
-            forcing_var_names["Precip_var_name"],
-            forcing_var_names["Temp_var_name"],
-            forcing_var_names["RH_var_name"],
-            forcing_var_names["Wind_var_name"],
-        ]
-        if forcing_var_names["Press_var_name"] != "from_DEM":
-            _forcing_names.append(forcing_var_names["Press_var_name"])
-        ifn.cache_forcing_arrays(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            _forcing_names,
-            date_ini,
-            date_end,
+        # k of SMRT from the forcing files with param_var_names, or
+        # constants.py
+        parameters = {"k": cnt.k} if cfg.run_smrt else {}
+
+        forcing_df = ifn.read_forcing(
+            lat_idx, lon_idx, FORCING_VARIABLES, parameters
         )
-
-        short_w = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["SW_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        long_wave = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["LW_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        prec = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Precip_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        temp = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Temp_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        rel_humidity = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["RH_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        wind = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Wind_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        if forcing_var_names["Press_var_name"] == "from_DEM":
-
-            with nc.Dataset(cfg.dem_path) as dem:
-                topo = dem.variables[cfg.nc_dem_varname][lat_idx, lon_idx]
-                sfc_pres = met.pres_from_dem(topo)
-                press = np.full_like(wind, sfc_pres)
-
-        else:
-            press = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                forcing_var_names["Press_var_name"],
-                date_ini,
-                date_end,
-            )
-
-        # Search for parameters or use the default settings
-        # example
-        """
-        try:
-            vegh = ifn.nc_array_forcing(nc_forcing_path, lat_idx, lon_idx,
-                                        param_var_names["vegh_var_name"],
-                                        date_ini, date_end)
-        except KeyError:
-            vegh = np.repeat(cnt.vegh, len(prec))
-        """
-
-        date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
-        date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
-        del_t = ifn.generate_dates(date_ini, date_end)
-
-        forcing_df = pd.DataFrame(
-            {
-                "year": del_t,
-                "month": del_t,
-                "day": del_t,
-                "hours": del_t,
-                "SW": short_w,
-                "LW": long_wave,
-                "Prec": prec,
-                "Ta": temp,
-                "RH": rel_humidity,
-                "Ua": wind,
-                "Ps": press,
-            }
-        )
-
-        forcing_df["year"] = forcing_df["year"].dt.year
-        forcing_df["month"] = forcing_df["month"].dt.month
-        forcing_df["day"] = forcing_df["day"].dt.day
-        forcing_df["hours"] = forcing_df["hours"].dt.hour
-
-        if cfg.run_smrt:
-            try:
-                k = ifn.nc_array_forcing(
-                    nc_forcing_path,
-                    lat_idx,
-                    lon_idx,
-                    param_var_names["k_var_name"],
-                    date_ini,
-                    date_end,
-                )
-            except KeyError:
-                k = np.repeat(cnt.k, len(prec))
-
-            forcing_df["k"] = k
-
         forcing_df = unit_conversion(forcing_df)
 
         # initial soil temperature of the cell, from the whole forcing
         forcing_df["Tsoil0"] = initial_soil_temperature(forcing_df["Ta"])
-
-        ifn.check_forcing_period(len(forcing_df.index), del_t)
 
         # write intermediate file to avoid re-reading the nc files
         ifn.write_intermediate_forcing(final_directory, forcing_df)

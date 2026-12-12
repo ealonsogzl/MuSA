@@ -9,14 +9,11 @@ Author: Esteban Alonso González - alonsoe@ipe.csic.es
 import os
 import constants as cnt
 import numpy as np
-import datetime as dt
 import pandas as pd
 import config as cfg
 import pdcast as pdc
 import warnings
 import modules.internal_fns as ifn
-import modules.met_tools as met
-import netCDF4 as nc
 from modules.snow17 import snow17
 from datetime import datetime, timedelta
 
@@ -194,18 +191,26 @@ def write_dump(dump, fsm_path):
     return None
 
 
-def forcing_table(lat_idx, lon_idx, step=0):
+# Columns of the forcing table read with forcing_var_names
+FORCING_VARIABLES = {
+    "Prec": "Precip_var_name",
+    "Ta": "Temp_var_name",
+    "press": "Press_var_name",
+}
 
-    nc_forcing_path = cfg.nc_forcing_path
-    forcing_var_names = cfg.forcing_var_names
-    param_var_names = cfg.param_var_names
-    date_ini = cfg.date_ini
-    date_end = cfg.date_end
-    intermediate_path = cfg.intermediate_path
+# Parameters (columns of the forcing table after the variables): from the
+# forcing files with param_var_names, or the values of constants.py
+SNOW17_PARAMETERS = (
+    "uadj", "mbase", "mfmax", "mfmin", "tipm", "nmf", "plwhc", "pxtemp",
+    "pxtemp1", "pxtemp2", "rcld", "rmlt", "rhof", "trho",
+)
+
+
+def forcing_table(lat_idx, lon_idx, step=0):
 
     # Path to intermediate file
     final_directory = os.path.join(
-        intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
+        cfg.intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
     )
 
     # forcing already read (restart_forcing, or a previous window of this
@@ -213,278 +218,15 @@ def forcing_table(lat_idx, lon_idx, step=0):
     forcing_df = ifn.read_intermediate_forcing(final_directory, step)
     if forcing_df is None:
 
-        # Open each forcing file once and extract every variable needed by
-        # this model, instead of one full pass over the files per variable.
-        _forcing_names = [
-            forcing_var_names["Precip_var_name"],
-            forcing_var_names["Temp_var_name"],
-        ]
-        if forcing_var_names["Press_var_name"] != "from_DEM":
-            _forcing_names.append(forcing_var_names["Press_var_name"])
-        _forcing_names.extend(
-            name
-            for name in param_var_names.values()
-            if isinstance(name, str)
-        )
-        ifn.cache_forcing_arrays(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            _forcing_names,
-            date_ini,
-            date_end,
+        parameters = {"XLAT": cnt.aprox_lat}
+        parameters.update(
+            (name, getattr(cnt, name)) for name in SNOW17_PARAMETERS
         )
 
-        prec = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Precip_var_name"],
-            date_ini,
-            date_end,
+        forcing_df = ifn.read_forcing(
+            lat_idx, lon_idx, FORCING_VARIABLES, parameters
         )
-
-        temp = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Temp_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        if forcing_var_names["Press_var_name"] == "from_DEM":  # as FSM2
-            with nc.Dataset(cfg.dem_path) as dem:
-                topo = dem.variables[cfg.nc_dem_varname][lat_idx, lon_idx]
-            press = np.full_like(temp, met.pres_from_dem(topo))
-        else:
-            press = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                forcing_var_names["Press_var_name"],
-                date_ini,
-                date_end,
-            )
-        try:
-            XLAT = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["XLAT_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            XLAT = np.repeat(cnt.aprox_lat, len(prec))
-
-        try:
-            uadj = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["uadj_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            uadj = np.repeat(cnt.uadj, len(prec))
-
-        try:
-            mbase = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["mbase_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            mbase = np.repeat(cnt.mbase, len(prec))
-
-        try:
-            mfmax = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["mfmax_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            mfmax = np.repeat(cnt.mfmax, len(prec))
-
-        try:
-            mfmin = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["mfmin_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            mfmin = np.repeat(cnt.mfmin, len(prec))
-
-        try:
-            tipm = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["tipm_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            tipm = np.repeat(cnt.tipm, len(prec))
-
-        try:
-            nmf = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["nmf_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            nmf = np.repeat(cnt.nmf, len(prec))
-
-        try:
-            plwhc = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["plwhc_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            plwhc = np.repeat(cnt.plwhc, len(prec))
-
-        try:
-            pxtemp = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["pxtemp_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            pxtemp = np.repeat(cnt.pxtemp, len(prec))
-
-        try:
-            pxtemp1 = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["pxtemp1_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            pxtemp1 = np.repeat(cnt.pxtemp1, len(prec))
-
-        try:
-            pxtemp2 = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["pxtemp2_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            pxtemp2 = np.repeat(cnt.pxtemp2, len(prec))
-
-        try:
-            rcld = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["rcld_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            rcld = np.repeat(cnt.rcld, len(prec))
-
-        try:
-            rmlt = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["rmlt_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            rmlt = np.repeat(cnt.rmlt, len(prec))
-
-        try:
-            rhof = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["rhof_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            rhof = np.repeat(cnt.rhof, len(prec))
-
-        try:
-            trho = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                param_var_names["trho_var_name"],
-                date_ini,
-                date_end,
-            )
-        except KeyError:
-            trho = np.repeat(cnt.trho, len(prec))
-
-        date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
-        date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
-        del_t = ifn.generate_dates(date_ini, date_end)
-
-        forcing_df = pd.DataFrame(
-            {
-                "year": del_t,
-                "month": del_t,
-                "day": del_t,
-                "hours": del_t,
-                "Prec": prec,
-                "Ta": temp,
-                "press": press,
-                "XLAT": XLAT,
-                "uadj": uadj,
-                "mbase": mbase,
-                "mfmax": mfmax,
-                "mfmin": mfmin,
-                "tipm": tipm,
-                "nmf": nmf,
-                "plwhc": plwhc,
-                "pxtemp": pxtemp,
-                "pxtemp1": pxtemp1,
-                "pxtemp2": pxtemp2,
-                "rcld": rcld,
-                "rmlt": rmlt,
-                "rhof": rhof,
-                "trho": trho,
-            }
-        )
-
-        forcing_df["year"] = forcing_df["year"].dt.year
-        forcing_df["month"] = forcing_df["month"].dt.month
-        forcing_df["day"] = forcing_df["day"].dt.day
-        forcing_df["hours"] = forcing_df["hours"].dt.hour
-
         forcing_df = unit_conversion(forcing_df)
-
-        ifn.check_forcing_period(len(forcing_df.index), del_t)
 
         # write intermediate file to avoid re-reading the nc files
         ifn.write_intermediate_forcing(final_directory, forcing_df)
