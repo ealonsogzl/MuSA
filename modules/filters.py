@@ -941,35 +941,6 @@ def tidy_predictions(predicted, mask):
     return predicted_sf
 
 
-def get_posterior_vars(list_state, var_to_assim, wgth):
-
-    predicted = get_predictions(list_state, var_to_assim)
-    posterior = []
-    for n in range(len(var_to_assim)):
-
-        posterior_tmp = np.vstack(predicted[n])
-        posterior_tmp = np.average(posterior_tmp, axis=0, weights=wgth)
-        posterior.append(posterior_tmp)
-
-    return posterior
-
-
-def get_OL_vars(Ensemble, var_to_assim):
-
-    OL = []
-
-    OL_state = Ensemble.origin_state.copy()
-
-    for var in var_to_assim:
-
-        assim_idx = res.get_var_state_position(var)
-        OL_tmp = OL_state.iloc[:, assim_idx].to_numpy()
-
-        OL.append(OL_tmp)
-
-    return OL
-
-
 def transform_space(parameters, trans_direction, pert_stra=False, vari=False):
 
     safe_pars = parameters.copy()

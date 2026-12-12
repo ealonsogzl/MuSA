@@ -458,13 +458,6 @@ def read_smet(filepath, variables=None):
 
         df.loc[valid, field] = df.loc[valid, field] * multiplier + offset
 
-    # Convert timestamp
-    """
-    if "timestamp" in df.columns:
-        df["timestamp"] = pd.to_datetime(df["timestamp"])
-        df = df.set_index("timestamp")
-    """
-
     # Select requested variables
     if variables is not None:
         missing = [var for var in variables if var not in df.columns]

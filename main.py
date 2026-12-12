@@ -29,18 +29,6 @@ import logging
 
 
 def MuSA():
-
-    if cfg.parallelization == "HPC.array":
-        pass
-    else:
-        model.model_compile()
-
-    if cfg.implementation in [
-        "distributed",
-        "Spatial_propagation",
-    ]:
-        grid = ifn.expand_grid()
-
     """
     This is the main function. Here the parallelization scheme and the
     implementation is selected. This function is just a wrapper of the real
@@ -55,10 +43,22 @@ def MuSA():
     'Choose an available parallelization scheme'
         An available parallelization scheme should be choosen.
 
+    Returns
     -------
     None.
 
     """
+
+    if cfg.parallelization == "HPC.array":
+        pass
+    else:
+        model.model_compile()
+
+    if cfg.implementation in [
+        "distributed",
+        "Spatial_propagation",
+    ]:
+        grid = ifn.expand_grid()
 
     if cfg.implementation == "point_scale":
 

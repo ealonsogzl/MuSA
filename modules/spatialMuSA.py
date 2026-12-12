@@ -325,19 +325,6 @@ def save_distance(d, prior_id):
     name_dist = "dist_" + str(prior_id) + ".nc"
     name_dist = os.path.join(spatial_propagation_storage_path, name_dist)
 
-    """
-    if mask:  # remove cells out of mask
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables['mask'][:].flatten()
-        mask.close()
-
-        distmask = distance.cdist(mask_value.reshape(-1, 1),
-                                  mask_value.reshape(-1, 1),
-                                  "euclidean")
-
-        distmask[~np.isnan(distmask)] = d.flatten()
-        d = distmask
-    """
     f = nc.Dataset(name_dist, "w", format="NETCDF4")
 
     f.createDimension("Y", d.shape[0])
@@ -797,28 +784,6 @@ def generate_prior_maps_onenode(ini_DA_window):
 
     for id_win in range(n_prior_maps(ini_DA_window)):
         create_corelated_nc(id_win)
-
-
-def generate_prior_maps(GSC_filenames, ini_DA_window):
-
-    # spatial_propagation_storage_path = cfg.spatial_propagation_storage_path
-
-    for id_win in range(n_prior_maps(ini_DA_window)):
-
-        create_corelated_nc(id_win)
-
-    """
-    files = [os.path.join(spatial_propagation_storage_path, x)
-             for x in GSC_filenames]
-
-    # then wait until finish
-
-    while True:
-        if all(list(map(os.path.isfile, files))):
-            break
-        else:
-            time.sleep(5)
-    """
 
 
 def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr):
