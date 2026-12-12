@@ -691,6 +691,37 @@ class TestForcingCopies(unittest.TestCase):
         finally:
             del os.environ["MUSA_RUN_ID"]
 
+    def test_restart_forcing_options(self):
+        """restart_forcing does not reuse a forcing read for other options."""
+        import pandas as pd
+
+        folder = tempfile.mkdtemp()
+        cell = os.path.join(folder, "1_1.pkl")
+        try:
+            with config(save_int_forcing=True, restart_forcing=True,
+                        implementation="point_scale", SOIL_T0=285.0,
+                        run_smrt=False):
+                ifn.write_intermediate_forcing(
+                    cell, pd.DataFrame({"Ta": [1.0], "Tsoil0": [285.0]})
+                )
+                self.assertEqual(
+                    ifn.read_intermediate_forcing(cell, 0)["Ta"][0], 1.0
+                )
+                for changed in ({"SOIL_T0": 270.0}, {"run_smrt": True}):
+                    with config(**changed):
+                        with self.assertWarns(UserWarning):
+                            self.assertIsNone(
+                                ifn.read_intermediate_forcing(cell, 0)
+                            )
+                # written by MuSA 2.5.0 (without the version)
+                old = pd.DataFrame({"Ta": [-9999.0]})
+                old.attrs["musa_source"] = ifn._forcing_source()[1:6]
+                ifn.io_write(cell, old)
+                with self.assertWarns(UserWarning):
+                    self.assertIsNone(ifn.read_intermediate_forcing(cell, 0))
+        finally:
+            shutil.rmtree(folder)
+
 
 class TestResults(unittest.TestCase):
     def test_tables(self):

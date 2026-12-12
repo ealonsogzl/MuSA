@@ -963,11 +963,19 @@ def _run_forcing_file(final_directory):
     return os.path.join(folder, "run_" + run_id, name)
 
 
+# Increase it when the content of the intermediate forcing changes, so
+# restart_forcing does not reuse the files of an older MuSA
+_FORCING_CACHE_VERSION = 2
+
+
 def _forcing_source():
     """What the intermediate forcing was read from (restart_forcing)."""
     return (
+        _FORCING_CACHE_VERSION,
         cfg.nc_forcing_path, cfg.date_ini, cfg.date_end, cfg.dt,
         cfg.numerical_model,
+        cfg.SOIL_T0,  # Tsoil0 of SNOWPACK
+        cfg.run_smrt,  # k of SNOWPACK
     )
 
 
@@ -980,7 +988,8 @@ def read_intermediate_forcing(final_directory, step):
             return forcing_df
         warnings.warn(
             "restart_forcing: intermediate forcing of another forcing, "
-            "period or model (or an older MuSA); reading the forcing files"
+            "period, model, SOIL_T0 or run_smrt (or an older MuSA); reading "
+            "the forcing files"
         )
     run_file = _run_forcing_file(final_directory)
     if (
