@@ -197,10 +197,6 @@ def cell_assimilation(lat_idx, lon_idx):
                 mcmc_stat, Ensemble, time_dict, step, MCMC=True
             )
 
-        # If redraw, calculate the postrior shape
-        if cfg.redraw_prior:
-            Ensemble.posterior_shape()
-
         # Resample if filtering
         if cfg.da_algorithm in ["PF", "PBS"]:
             Ensemble.resample(step_results["resampled_particles"])

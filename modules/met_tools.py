@@ -11,7 +11,6 @@ import numpy as np
 from scipy.special import expit, logit
 import constants as cnt
 import config as cfg
-from statsmodels.stats.weightstats import DescrStatsW
 import modules.spatialMuSA as spM
 
 
@@ -499,80 +498,3 @@ def perturb_parameters(
         noise_storage[var_tmp] = noise_coef
 
     return forcing_copy, noise_storage
-
-
-def get_shape_from_noise(noise_dict, wgth, lowNeff):
-
-    vars_to_perturbate = cfg.vars_to_perturbate
-    perturbation_strategy = cfg.perturbation_strategy
-    ensemble_members = cfg.ensemble_members
-    upper_bounds = cnt.upper_bounds
-    lower_bounds = cnt.lower_bounds
-
-    storage = np.ones((len(vars_to_perturbate), 2))
-
-    for count, var in enumerate(vars_to_perturbate):
-
-        var_temp = [
-            noise_dict[mbr][var].copy() for mbr in range(ensemble_members)
-        ]
-        var_temp = np.asarray(var_temp)
-        var_temp = np.squeeze(var_temp)
-
-        # Transform this from log-space to make it normally distributed
-        if perturbation_strategy[count] == "lognormal":
-            var_temp = np.log(var_temp)
-
-        if perturbation_strategy[count] in [
-            "logitnormal_mult",
-            "logitnormal_adi",
-        ]:
-            var_temp = glogit(var_temp, lower_bounds[var], upper_bounds[var])
-
-        # reduce the timeserie to its mean
-
-        d1 = DescrStatsW(np.squeeze(var_temp), weights=wgth)
-        mu = np.mean(d1.mean)
-        sigma = np.mean(d1.std)
-
-        # Fix to recover from collapse through particle rejuvenation
-        if lowNeff:
-            sigma = cnt.sd_errors[var] * cnt.sdfrac
-
-        storage[count, 0] = mu
-        storage[count, 1] = sigma
-
-    return storage
-
-
-def redraw(func_shape):
-
-    perturbation_strategy = cfg.perturbation_strategy
-    upper_bounds = cnt.upper_bounds
-    lower_bounds = cnt.lower_bounds
-
-    storage = np.ones(len(perturbation_strategy))
-
-    for count, var in enumerate(perturbation_strategy):
-
-        mu = func_shape[count, 0].copy()
-        sigma = func_shape[count, 1].copy()
-
-        new_pert = mu + sigma * np.random.randn(1)
-        if var == "lognormal":
-            # re-draw in log-space
-            new_pert = np.exp(new_pert)
-
-        if perturbation_strategy[count] in [
-            "logitnormal_mult",
-            "logitnormal_adi",
-        ]:
-
-            varindict = cfg.vars_to_perturbate[count]
-            new_pert = gexpit(
-                new_pert, lower_bounds[varindict], upper_bounds[varindict]
-            )
-
-        storage[count] = new_pert
-
-    return storage

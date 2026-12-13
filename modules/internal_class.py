@@ -19,23 +19,21 @@ if cfg.run_smrt:
     smrt = import_smrt()
 import modules.met_tools as met
 import modules.internal_fns as fns
+import modules.filters as flt
+
 
 def _smrt_rows(observations):
     """
     observations is a (time x observed variables) array, so a plain
-    'np.where(...)' repeats a date once per variable, and SMRT would 
+    'np.where(...)' repeats a date once per variable, and SMRT would
     run several times for the same profile. Fixing this
     """
     return np.unique(np.where(~np.isnan(observations))[0])
 
 
-def _apply_smrt(state, forcing, observations):
-    """Apply SMRT when the FSM2mem backend is used with ``run_smrt``."""
-    if cfg.run_smrt and cfg.numerical_model == "FSM2mem":
-        k = forcing["k"].values[0]
-        idx_smrt = _smrt_rows(observations)
-        return smrt.run_SMRT(idx_smrt, state, k)
-    return state
+def _last_values(noise):
+    """Last value of each perturbation parameter of a member."""
+    return np.vstack(list(noise.values()))[:, -1]
 
 
 class SnowEnsemble:
@@ -86,9 +84,8 @@ class SnowEnsemble:
         # Inicialice step value
         self.step = -1
 
-        # Inicialice shape of function
-        if cfg.redraw_prior:
-            self.func_shape_arr = []
+        # redraw_prior: posterior shape of the parameters (filters)
+        self.func_shape_arr = None
 
         # Inicialice obs and forz
         self.observations = []
@@ -107,6 +104,47 @@ class SnowEnsemble:
 
         self.train_pred[kalman_iter] = predictions.copy()
 
+    def _run_model(self, forcing, dump):
+        """
+        Run the model over the window with this forcing, from dump (the
+        state at the end of the previous window; None: from the beginning).
+        Returns the output (with SMRT if run_smrt) and the dump at the end
+        of the window. The model directory is self.temp_dest.
+        """
+        # FSM2 and SNOWPACK read the restart (dump) only if step != 0: with
+        # real_time_restart the run starts from it at step 0 too
+        step = 1 if self.real_time_restart else self.step
+        model.model_forcing_wrt(forcing, self.temp_dest, step)
+
+        if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
+            if dump is not None:
+                model.write_dump(dump, self.temp_dest)
+            model.model_run(self.temp_dest)
+            # same step as written (SNOWPACK drops the overlap row)
+            state, dump = model.model_read_output(self.temp_dest, step)
+
+        elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
+            if dump is not None:
+                state, dump = model.model_run(forcing, dump)
+            else:
+                state, dump = model.model_run(forcing)
+
+        else:
+            raise Exception("Numerical model not implemented")
+
+        if cfg.run_smrt:  # FSM2, FSM2mem or SNOWPACK (pre_cheks)
+            k = forcing["k"].values[0]
+            state = smrt.run_SMRT(_smrt_rows(self.observations), state, k)
+
+        return state, dump
+
+    def _remove_model_copy(self):
+        """Remove the temporal model directory."""
+        try:
+            shutil.rmtree(os.path.split(self.temp_dest)[0], ignore_errors=True)
+        except TypeError:
+            pass
+
     def create(
         self,
         forcing_sbst,
@@ -123,6 +161,10 @@ class SnowEnsemble:
         self.errors = error_sbst.copy()
         self.forcing = forcing_sbst.copy()
 
+        # The window goes on from the end of the previous one (or from the
+        # restart file with real_time_restart)
+        from_dump = step != 0 or self.real_time_restart
+
         if cfg.load_prev_run:  # Use posteriors as priors
             filename = (
                 "cell_"
@@ -134,59 +176,20 @@ class SnowEnsemble:
             filename = os.path.join(cfg.output_path, filename)
             posteriors = fns.io_read(filename)["DA_Results"]
 
+        if readGSC:
+            GSC_path = os.path.join(
+                cfg.spatial_propagation_storage_path, GSC_filename
+            )
+
         # create temporal FSM2
         self.temp_dest = model.model_copy(self.lat_idx, self.lon_idx)
 
-        # FSM2 and SNOWPACK read the restart (dump) only if step != 0: with
-        # real_time_restart the open loop starts from it too, as the members
-        ol_step = 1 if self.real_time_restart else self.step
-        model.model_forcing_wrt(forcing_sbst, self.temp_dest, ol_step)
-
-        # Write init or dump file from previous run if step != 0 or self.real_time_restart
-        if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
-
-            if step == 0 and self.real_time_restart:
-                model.write_dump(self.origin_dump[-1], self.temp_dest)
-            elif step != 0:
-                # last open-loop dump (also after a real_time_restart, when
-                # origin_dump keeps the dumps of the previous run)
-                model.write_dump(self.origin_dump[-1], self.temp_dest)
-            else:
-                pass
-
-            # create open loop simulation
-            model.model_run(self.temp_dest)
-
-            # read model outputs
-            origin_state_tmp, origin_dump_tmp = model.model_read_output(
-                self.temp_dest, ol_step  # as written (SNOWPACK overlap row)
-            )
-
-            if cfg.run_smrt:
-                k = forcing_sbst["k"].values[0]
-                idx_smrt = _smrt_rows(self.observations)
-                origin_state_tmp = smrt.run_SMRT(idx_smrt, origin_state_tmp, k)
-
-        elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
-            if step == 0 and self.real_time_restart:
-                origin_state_tmp, origin_dump_tmp = model.model_run(
-                    forcing_sbst, self.origin_dump[-1]
-                )
-            elif step != 0:
-                origin_state_tmp, origin_dump_tmp = model.model_run(
-                    forcing_sbst, self.origin_dump[-1]  # as above
-                )
-            else:
-                origin_state_tmp, origin_dump_tmp = model.model_run(
-                    forcing_sbst
-                )
-
-            origin_state_tmp = _apply_smrt(
-                origin_state_tmp, forcing_sbst, self.observations
-            )
-
-        else:
-            raise Exception("Numerical model not implemented")
+        # open loop simulation (last open-loop dump, also after a
+        # real_time_restart, when origin_dump keeps the dumps of the
+        # previous run)
+        origin_state_tmp, origin_dump_tmp = self._run_model(
+            forcing_sbst, self.origin_dump[-1] if from_dump else None
+        )
 
         # Store model outputs
         self.origin_state = pd.concat(
@@ -198,116 +201,50 @@ class SnowEnsemble:
         # TODO: Parallelize this loop
         for mbr in range(self.members):
 
-            if (
-                (step == 0 and not self.real_time_restart)
-                or readGSC
-                or cfg.load_prev_run
-            ):
-                if readGSC:
-
-                    GSC_path = os.path.join(
-                        cfg.spatial_propagation_storage_path, GSC_filename
-                    )
-
-                    member_forcing, noise_tmp = met.perturb_parameters(
-                        forcing_sbst,
-                        lat_idx=self.lat_idx,
-                        lon_idx=self.lon_idx,
-                        member=mbr,
-                        readGSC=True,
-                        GSC_filename=GSC_path,
-                    )
-                else:
-                    if cfg.load_prev_run:
-                        member_forcing, noise_tmp = met.perturb_parameters(
-                            forcing_sbst,
-                            lat_idx=self.lat_idx,
-                            lon_idx=self.lon_idx,
-                            posteriors=posteriors,
-                        )
-                    else:
-                        member_forcing, noise_tmp = met.perturb_parameters(
-                            forcing_sbst
-                        )
+            if readGSC:
+                member_forcing, noise_tmp = met.perturb_parameters(
+                    forcing_sbst,
+                    lat_idx=self.lat_idx,
+                    lon_idx=self.lon_idx,
+                    member=mbr,
+                    readGSC=True,
+                    GSC_filename=GSC_path,
+                )
+            elif cfg.load_prev_run:
+                member_forcing, noise_tmp = met.perturb_parameters(
+                    forcing_sbst,
+                    lat_idx=self.lat_idx,
+                    lon_idx=self.lon_idx,
+                    posteriors=posteriors,
+                )
+            elif not from_dump:
+                member_forcing, noise_tmp = met.perturb_parameters(
+                    forcing_sbst
+                )
             else:
-                # if PBS/PF is used, use the noise
-                # of the previous assimilation step or redraw.
                 if cfg.da_algorithm in ["PF", "PBS"]:
                     if cfg.redraw_prior:
-                        # if redraw, generate new perturbations
-                        noise_tmp = met.redraw(self.func_shape_arr)
-                        member_forcing, noise_tmp = met.perturb_parameters(
-                            forcing_sbst, noise=noise_tmp, update=True
-                        )
-
+                        # new parameters from the posterior shape
+                        noise_tmp = flt.redraw(self.func_shape_arr)
                     else:
-                        # Use the posterior parameters
-                        noise_tmp = list(self.noise[mbr].values())
-                        noise_tmp = np.vstack(noise_tmp)
-                        # Take last perturbation values
-                        noise_tmp = noise_tmp[:, np.shape(noise_tmp)[1] - 1]
-                        member_forcing, noise_tmp = met.perturb_parameters(
-                            forcing_sbst, noise=noise_tmp, update=True
-                        )
+                        # posterior parameters of the previous window
+                        noise_tmp = _last_values(self.noise[mbr])
                 else:
                     # if kalman is used, use the posterior noise of the
                     # previous run
-                    noise_tmp = list(self.noise_iter[mbr].values())
-                    noise_tmp = np.vstack(noise_tmp)
-                    # Take last perturbation values
-                    noise_tmp = noise_tmp[:, np.shape(noise_tmp)[1] - 1]
-                    member_forcing, noise_tmp = met.perturb_parameters(
-                        forcing_sbst, noise=noise_tmp, update=True
-                    )
-
-            # write perturbed forcing
-            if self.real_time_restart:
-                model.model_forcing_wrt(member_forcing, self.temp_dest, 1)
-            else:
-                model.model_forcing_wrt(
-                    member_forcing, self.temp_dest, self.step
+                    noise_tmp = _last_values(self.noise_iter[mbr])
+                member_forcing, noise_tmp = met.perturb_parameters(
+                    forcing_sbst, noise=noise_tmp, update=True
                 )
 
-            if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
-                if step != 0 or self.real_time_restart:
-                    if cfg.da_algorithm in ["PBS", "PF"]:
-                        model.write_dump(self.out_members[mbr], self.temp_dest)
-                    else:  # if kalman, write updated dump
-                        model.write_dump(
-                            self.out_members_iter[mbr], self.temp_dest
-                        )
+            if not from_dump:
+                dump = None
+            elif cfg.da_algorithm in ["PBS", "PF"]:
+                dump = self.out_members[mbr]
+            else:  # if kalman, updated dump
+                dump = self.out_members_iter[mbr]
 
-                model.model_run(self.temp_dest)
-
-                # same step as written (SNOWPACK drops the overlap row)
-                state_tmp, dump_tmp = model.model_read_output(
-                    self.temp_dest, 1 if self.real_time_restart else self.step
-                )
-
-                if cfg.run_smrt:
-                    k = member_forcing["k"].values[0]
-                    idx_smrt = _smrt_rows(self.observations)
-                    state_tmp = smrt.run_SMRT(idx_smrt, state_tmp, k)
-
-            elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
-                if step != 0 or self.real_time_restart:
-                    if cfg.da_algorithm in ["PBS", "PF"]:
-                        state_tmp, dump_tmp = model.model_run(
-                            member_forcing, self.out_members[mbr]
-                        )
-                    else:  # if kalman, write updated dump
-                        state_tmp, dump_tmp = model.model_run(
-                            member_forcing, self.out_members_iter[mbr]
-                        )
-                else:
-                    state_tmp, dump_tmp = model.model_run(member_forcing)
-
-                state_tmp = _apply_smrt(
-                    state_tmp, member_forcing, self.observations
-                )
-
-            else:
-                raise Exception("Numerical model not implemented")
+            state_tmp, dump_tmp = self._run_model(member_forcing, dump)
 
             # store model outputs and perturbation parameters
             self.state_membres[mbr] = state_tmp.copy()
@@ -316,19 +253,7 @@ class SnowEnsemble:
 
             self.noise[mbr] = noise_tmp.copy()
 
-        # Clean tmp directory
-        try:
-
-            shutil.rmtree(os.path.split(self.temp_dest)[0], ignore_errors=True)
-        except TypeError:
-            pass
-
-    def posterior_shape(self):
-        func_shape = met.get_shape_from_noise(
-            self.noise, self.wgth, self.lowNeff
-        )
-        self.func_shape_arr = func_shape
-        # Create new perturbation parameters
+        self._remove_model_copy()
 
     def iter_update(
         self, step=None, updated_pars=None, create=None, iteration=None
@@ -347,45 +272,14 @@ class SnowEnsemble:
                     self.forcing, noise=noise_tmp, update=True
                 )
 
-                if self.real_time_restart:
-                    model.model_forcing_wrt(member_forcing, self.temp_dest, 1)
-                else:
-                    model.model_forcing_wrt(
-                        member_forcing, self.temp_dest, self.step
-                    )
-
-                if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
-
-                    if step != 0 or self.real_time_restart:
-                        model.write_dump(
-                            self.out_members_iter[mbr], self.temp_dest
-                        )
-
-                    model.model_run(self.temp_dest)
-
-                    # same step as written (SNOWPACK drops the overlap row)
-                    state_tmp, dump_tmp = model.model_read_output(
-                        self.temp_dest,
-                        1 if self.real_time_restart else self.step,
-                    )
-
-                    if cfg.run_smrt:
-                        k = member_forcing["k"].values[0]
-                        idx_smrt = _smrt_rows(self.observations)
-                        state_tmp = smrt.run_SMRT(idx_smrt, state_tmp, k)
-
-                elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
-
-                    if step != 0 or self.real_time_restart:
-                        state_tmp, dump_tmp = model.model_run(
-                            member_forcing, self.out_members_iter[mbr]
-                        )
-                    else:
-                        state_tmp, dump_tmp = model.model_run(member_forcing)
-
-                    state_tmp = _apply_smrt(
-                        state_tmp, member_forcing, self.observations
-                    )
+                state_tmp, dump_tmp = self._run_model(
+                    member_forcing,
+                    (
+                        self.out_members_iter[mbr]
+                        if step != 0 or self.real_time_restart
+                        else None
+                    ),
+                )
 
                 self.state_membres[mbr] = state_tmp.copy()
 
@@ -393,13 +287,7 @@ class SnowEnsemble:
 
                 self.out_members_iter_temporal[mbr] = dump_tmp.copy()
 
-            # Clean tmp directory
-            try:
-                shutil.rmtree(
-                    os.path.split(self.temp_dest)[0], ignore_errors=True
-                )
-            except TypeError:
-                pass
+            self._remove_model_copy()
 
         else:  # if there is not obs data just write the kalman noise
             self.noise_iter = self.noise.copy()
@@ -457,50 +345,20 @@ class SnowEnsemble:
                 self.forcing, noise=noise_tmp, update=True
             )
 
-            model.model_forcing_wrt(member_forcing, self.temp_dest, self.step)
-
-            if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
-                if step != 0 or self.real_time_restart:
-
-                    model.write_dump(
-                        self.out_members_iter[mbr], self.temp_dest
-                    )
-
-                model.model_run(self.temp_dest)
-
-                state_tmp, dump_tmp = model.model_read_output(
-                    self.temp_dest, self.step
-                )
-
-                if cfg.run_smrt:
-                    k = member_forcing["k"].values[0]
-                    idx_smrt = _smrt_rows(self.observations)
-                    state_tmp = smrt.run_SMRT(idx_smrt, state_tmp, k)
-
-            elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
-                if step != 0 or self.real_time_restart:
-                    state_tmp, dump_tmp = model.model_run(
-                        member_forcing, self.out_members_iter[mbr]
-                    )
-                else:
-                    state_tmp, dump_tmp = model.model_run(member_forcing)
-
-                state_tmp = _apply_smrt(
-                    state_tmp, member_forcing, self.observations
-                )
-
-            else:
-                raise Exception("Numerical model not implemented")
+            state_tmp, dump_tmp = self._run_model(
+                member_forcing,
+                (
+                    self.out_members_iter[mbr]
+                    if step != 0 or self.real_time_restart
+                    else None
+                ),
+            )
 
             self.state_members_mcmc[mbr] = state_tmp.copy()
             self.out_members_mcmc[mbr] = dump_tmp.copy()
             self.noise_mcmc[mbr] = noise_k_tmp.copy()
 
-        # Clean tmp directory
-        try:
-            shutil.rmtree(os.path.split(self.temp_dest)[0], ignore_errors=True)
-        except TypeError:
-            pass
+        self._remove_model_copy()
 
     def save_space(self):
 
