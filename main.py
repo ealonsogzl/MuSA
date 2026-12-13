@@ -28,6 +28,54 @@ if cfg.MPI:
 import logging
 
 
+def available_cpus():
+    """CPUs this process can use (in a cluster, those given to the job)."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # macOS and Windows
+        return os.cpu_count()
+
+
+def print_parallelization(nprocess=None, task=None, ntasks=None):
+    """
+    Say how the cells and the members of their ensembles run. nprocess:
+    processes of the pool of the cells (None: the cells run in this one).
+    """
+    scheme = cfg.implementation
+    if cfg.implementation != "point_scale":
+        scheme += ", " + cfg.parallelization
+        if cfg.MPI:
+            scheme += " with MPI"
+        if task is not None:
+            scheme += " (task {} of {})".format(task, ntasks)
+    print("Running MuSA: " + scheme)
+
+    # member_processes is ignored with MPI (pre_cheks)
+    members = 1 if cfg.MPI else (getattr(cfg, "member_processes", None) or 1)
+    if nprocess is None:
+        if members > 1:
+            print(
+                "Launching {} processes for the members of the ensemble in "
+                "{} CPUs".format(members, available_cpus())
+            )
+    elif cfg.MPI:
+        nprocess = MPI.COMM_WORLD.Get_size() - 1
+        print("Launching {} MPI processes for the cells".format(nprocess))
+    elif members > 1:
+        print(
+            "Launching {} processes for the cells x {} for the members of "
+            "each cell ({} running the model) in {} CPUs".format(
+                nprocess, members, nprocess * members, available_cpus()
+            )
+        )
+    else:
+        print(
+            "Launching {} processes for the cells in {} CPUs".format(
+                nprocess, available_cpus()
+            )
+        )
+
+
 def MuSA():
     """
     This is the main function. Here the parallelization scheme and the
@@ -62,7 +110,7 @@ def MuSA():
 
     if cfg.implementation == "point_scale":
 
-        print("Running the assimilation in a single point")
+        print_parallelization()
 
         lat_idx, lon_idx = ifn.nc_idx()
 
@@ -72,7 +120,7 @@ def MuSA():
 
         if cfg.parallelization == "sequential":
 
-            print("Running MuSA: Sequentially")
+            print_parallelization()
 
             # the cells come in the order of expand_grid: read their forcing
             # in blocks, as each process of the pools does
@@ -87,8 +135,6 @@ def MuSA():
 
         elif cfg.parallelization == "multiprocessing":
 
-            print("Running MuSA: Distributed (multiprocessing)")
-
             if cfg.MPI:
                 comm = MPI.COMM_WORLD
                 nprocess = comm.Get_size() - 1
@@ -98,13 +144,7 @@ def MuSA():
                 else:
                     nprocess = mp.cpu_count() - 1
 
-            print(
-                "Launching "
-                + str(nprocess)
-                + " processes in "
-                + str(mp.cpu_count())
-                + " processors"
-            )
+            print_parallelization(nprocess)
 
             inputs = [grid[:, 0], grid[:, 1]]
             ifn.safe_pool(cell_assimilation, inputs, nprocess)
@@ -119,13 +159,7 @@ def MuSA():
             ids = np.arange(0, grid.shape[0])
             ids = ids % HPC_task_number == HPC_task_id
 
-            print(
-                "Running MuSA: Distributed (HPC.array) from job: "
-                + str(HPC_task_id)
-                + " in "
-                + str(nprocess)
-                + " cores"
-            )
+            print_parallelization(nprocess, HPC_task_id + 1, HPC_task_number)
 
             # compile FSM
             model.model_compile_HPC(HPC_task_id)
@@ -163,13 +197,7 @@ def MuSA():
 
             ids = ids % HPC_task_number == HPC_task_id
 
-            print(
-                "Running MuSA: Distributed (HPC.array) from job: "
-                + str(HPC_task_id)
-                + " in "
-                + str(nprocess)
-                + " cores"
-            )
+            print_parallelization(nprocess, HPC_task_id + 1, HPC_task_number)
 
             # compile FSM
             model.model_compile_HPC(HPC_task_id)
@@ -267,6 +295,8 @@ def MuSA():
                     nprocess = cfg.nprocess
                 else:
                     nprocess = mp.cpu_count() - 1
+
+            print_parallelization(nprocess)
 
             # get timestep of GSC maps
             ini_DA_window = spM.domain_steps()
