@@ -148,6 +148,14 @@ nprocess = 6
 # to avoid processor concurrency. numpy_threads = 1 is fine if you're not sure
 # what you're doing.
 numpy_threads = 1
+# number of processes that run the members of the ensemble of each cell
+# (None: one after the other, in the process of the cell). Every process
+# that runs cells opens its own: with nprocess = 4 and member_processes = 2,
+# 4 processes run cells and each of them runs its members in 2 more. The
+# results do not change. Useful at point scale or with fewer cells than
+# cores, above all with slow models (SNOWPACK, SMRT); with many cells a
+# higher nprocess does the same. Ignored with MPI
+member_processes = None
 
 # number of cells to be solved per processor at each iteration of the pool.
 # A new pool is created at each iteration (lower values restart the processes

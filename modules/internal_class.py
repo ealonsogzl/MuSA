@@ -11,6 +11,11 @@ import numpy as np
 import pandas as pd
 import os
 import shutil
+import threading
+import multiprocessing as mp
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing.util import Finalize
 
 from modules.models import import_model, import_smrt
 
@@ -34,6 +39,103 @@ def _smrt_rows(observations):
 def _last_values(noise):
     """Last value of each perturbation parameter of a member."""
     return np.vstack(list(noise.values()))[:, -1]
+
+
+def _run_member(forcing, dump, step, observations, temp_dest):
+    """
+    Run the model over the window with this forcing, from dump (the state at
+    the end of the previous window; None: from the beginning), in the model
+    directory temp_dest. Returns the output (with SMRT if run_smrt) and the
+    dump at the end of the window. A module function: it also runs in the
+    member processes.
+    """
+    # FSM2 and SNOWPACK read the restart (dump) only if step != 0
+    model.model_forcing_wrt(forcing, temp_dest, step)
+
+    if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
+        if dump is not None:
+            model.write_dump(dump, temp_dest)
+        model.model_run(temp_dest)
+        # same step as written (SNOWPACK drops the overlap row)
+        state, dump = model.model_read_output(temp_dest, step)
+
+    elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
+        if dump is not None:
+            state, dump = model.model_run(forcing, dump)
+        else:
+            state, dump = model.model_run(forcing)
+
+    else:
+        raise Exception("Numerical model not implemented")
+
+    if cfg.run_smrt:  # FSM2, FSM2mem or SNOWPACK (pre_cheks)
+        k = forcing["k"].values[0]
+        state = smrt.run_SMRT(_smrt_rows(observations), state, k)
+
+    return state, dump
+
+
+def _remove_copy(temp_dest):
+    """Remove a temporal model directory (made by model_copy)."""
+    try:
+        shutil.rmtree(os.path.split(temp_dest)[0], ignore_errors=True)
+    except TypeError:  # in-memory models: no directory
+        pass
+
+
+def _run_member_copy(lat_idx, lon_idx, *args):
+    """_run_member in a member process, in its own copy of the model."""
+    temp_dest = model.model_copy(lat_idx, lon_idx)
+    try:
+        return _run_member(*args, temp_dest)
+    finally:
+        _remove_copy(temp_dest)
+
+
+def _member_process_init(compile_model):
+    """Initializer of the member processes."""
+    # Exit with the process that owns the pool: when safe_pool stops the
+    # processes of the cells, nothing else would stop these ones
+    parent = mp.parent_process()
+    threading.Thread(
+        target=lambda: (parent.join(), os._exit(1)), daemon=True
+    ).start()
+    if compile_model:
+        model.model_compile()
+
+
+_MEMBER_POOL = None
+
+
+def _member_pool():
+    """
+    Processes that run the members of the cells of this process (None: run
+    them here). Made the first time and kept for all the cells, windows and
+    iterations of this process.
+    """
+    global _MEMBER_POOL
+    processes = getattr(cfg, "member_processes", None) or 1
+    if _MEMBER_POOL is None and processes > 1 and not cfg.MPI:
+        # FSM2mem: main.py compiles the model in the main process only (not
+        # in the processes of the pools, nor with HPC.array), and the results
+        # change in the round-off with and without it: compile in the member
+        # processes as in this process
+        compile_model = (
+            cfg.numerical_model == "FSM2mem"
+            and mp.parent_process() is None
+            and cfg.parallelization != "HPC.array"
+        )
+        _MEMBER_POOL = ProcessPoolExecutor(
+            processes,
+            mp_context=mp.get_context("spawn"),
+            initializer=_member_process_init,
+            initargs=(compile_model,),
+        )
+        # At the exit of this process: before the queues of the pool close
+        # (exitpriority 10) and before multiprocessing waits for its child
+        # processes (they would wait for work forever)
+        Finalize(None, _MEMBER_POOL.shutdown, exitpriority=100)
+    return _MEMBER_POOL
 
 
 class SnowEnsemble:
@@ -104,46 +206,54 @@ class SnowEnsemble:
 
         self.train_pred[kalman_iter] = predictions.copy()
 
+    def _run_step(self):
+        """
+        Step written in the forcing: FSM2 and SNOWPACK read the restart
+        (dump) only if step != 0, with real_time_restart at step 0 too.
+        """
+        return 1 if self.real_time_restart else self.step
+
     def _run_model(self, forcing, dump):
+        """_run_member in the model directory self.temp_dest."""
+        return _run_member(
+            forcing, dump, self._run_step(), self.observations, self.temp_dest
+        )
+
+    def _run_members(self, members):
         """
-        Run the model over the window with this forcing, from dump (the
-        state at the end of the previous window; None: from the beginning).
-        Returns the output (with SMRT if run_smrt) and the dump at the end
-        of the window. The model directory is self.temp_dest.
+        Run the members in order: members yields the forcing and the dump of
+        each one, and this yields their output and final dump (_run_member).
+        With member_processes they run in the member processes, at most two
+        per process at a time (not every perturbed forcing in memory at
+        once). They are still perturbed here, in the same order.
         """
-        # FSM2 and SNOWPACK read the restart (dump) only if step != 0: with
-        # real_time_restart the run starts from it at step 0 too
-        step = 1 if self.real_time_restart else self.step
-        model.model_forcing_wrt(forcing, self.temp_dest, step)
+        pool = _member_pool()
+        if pool is None:
+            for forcing, dump in members:
+                yield self._run_model(forcing, dump)
+            return
 
-        if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
-            if dump is not None:
-                model.write_dump(dump, self.temp_dest)
-            model.model_run(self.temp_dest)
-            # same step as written (SNOWPACK drops the overlap row)
-            state, dump = model.model_read_output(self.temp_dest, step)
-
-        elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
-            if dump is not None:
-                state, dump = model.model_run(forcing, dump)
-            else:
-                state, dump = model.model_run(forcing)
-
-        else:
-            raise Exception("Numerical model not implemented")
-
-        if cfg.run_smrt:  # FSM2, FSM2mem or SNOWPACK (pre_cheks)
-            k = forcing["k"].values[0]
-            state = smrt.run_SMRT(_smrt_rows(self.observations), state, k)
-
-        return state, dump
-
-    def _remove_model_copy(self):
-        """Remove the temporal model directory."""
+        pending = deque()
         try:
-            shutil.rmtree(os.path.split(self.temp_dest)[0], ignore_errors=True)
-        except TypeError:
-            pass
+            for forcing, dump in members:
+                pending.append(
+                    pool.submit(
+                        _run_member_copy,
+                        self.lat_idx,
+                        self.lon_idx,
+                        forcing,
+                        dump,
+                        self._run_step(),
+                        self.observations,
+                    )
+                )
+                if len(pending) >= 2 * cfg.member_processes:
+                    yield pending.popleft().result()
+            while pending:
+                yield pending.popleft().result()
+        finally:  # after an error, do not leave members in the pool
+            for future in pending:
+                future.cancel()
 
     def create(
         self,
@@ -198,62 +308,67 @@ class SnowEnsemble:
         self.origin_dump.append(origin_dump_tmp.copy())
 
         # Ensemble generator
-        # TODO: Parallelize this loop
-        for mbr in range(self.members):
+        noise = [None] * self.members  # perturbation parameters
 
-            if readGSC:
-                member_forcing, noise_tmp = met.perturb_parameters(
-                    forcing_sbst,
-                    lat_idx=self.lat_idx,
-                    lon_idx=self.lon_idx,
-                    member=mbr,
-                    readGSC=True,
-                    GSC_filename=GSC_path,
-                )
-            elif cfg.load_prev_run:
-                member_forcing, noise_tmp = met.perturb_parameters(
-                    forcing_sbst,
-                    lat_idx=self.lat_idx,
-                    lon_idx=self.lon_idx,
-                    posteriors=posteriors,
-                )
-            elif not from_dump:
-                member_forcing, noise_tmp = met.perturb_parameters(
-                    forcing_sbst
-                )
-            else:
-                if cfg.da_algorithm in ["PF", "PBS"]:
-                    if cfg.redraw_prior:
-                        # new parameters from the posterior shape
-                        noise_tmp = flt.redraw(self.func_shape_arr)
-                    else:
-                        # posterior parameters of the previous window
-                        noise_tmp = _last_values(self.noise[mbr])
+        def members():  # forcing and initial state of each member
+            for mbr in range(self.members):
+
+                if readGSC:
+                    member_forcing, noise[mbr] = met.perturb_parameters(
+                        forcing_sbst,
+                        lat_idx=self.lat_idx,
+                        lon_idx=self.lon_idx,
+                        member=mbr,
+                        readGSC=True,
+                        GSC_filename=GSC_path,
+                    )
+                elif cfg.load_prev_run:
+                    member_forcing, noise[mbr] = met.perturb_parameters(
+                        forcing_sbst,
+                        lat_idx=self.lat_idx,
+                        lon_idx=self.lon_idx,
+                        posteriors=posteriors,
+                    )
+                elif not from_dump:
+                    member_forcing, noise[mbr] = met.perturb_parameters(
+                        forcing_sbst
+                    )
                 else:
-                    # if kalman is used, use the posterior noise of the
-                    # previous run
-                    noise_tmp = _last_values(self.noise_iter[mbr])
-                member_forcing, noise_tmp = met.perturb_parameters(
-                    forcing_sbst, noise=noise_tmp, update=True
-                )
+                    if cfg.da_algorithm in ["PF", "PBS"]:
+                        if cfg.redraw_prior:
+                            # new parameters from the posterior shape
+                            noise_tmp = flt.redraw(self.func_shape_arr)
+                        else:
+                            # posterior parameters of the previous window
+                            noise_tmp = _last_values(self.noise[mbr])
+                    else:
+                        # if kalman is used, use the posterior noise of the
+                        # previous run
+                        noise_tmp = _last_values(self.noise_iter[mbr])
+                    member_forcing, noise[mbr] = met.perturb_parameters(
+                        forcing_sbst, noise=noise_tmp, update=True
+                    )
 
-            if not from_dump:
-                dump = None
-            elif cfg.da_algorithm in ["PBS", "PF"]:
-                dump = self.out_members[mbr]
-            else:  # if kalman, updated dump
-                dump = self.out_members_iter[mbr]
+                if not from_dump:
+                    dump = None
+                elif cfg.da_algorithm in ["PBS", "PF"]:
+                    dump = self.out_members[mbr]
+                else:  # if kalman, updated dump
+                    dump = self.out_members_iter[mbr]
 
-            state_tmp, dump_tmp = self._run_model(member_forcing, dump)
+                yield member_forcing, dump
 
+        for mbr, (state_tmp, dump_tmp) in enumerate(
+            self._run_members(members())
+        ):
             # store model outputs and perturbation parameters
             self.state_membres[mbr] = state_tmp.copy()
 
             self.out_members[mbr] = dump_tmp.copy()
 
-            self.noise[mbr] = noise_tmp.copy()
+            self.noise[mbr] = noise[mbr].copy()
 
-        self._remove_model_copy()
+        _remove_copy(self.temp_dest)
 
     def iter_update(
         self, step=None, updated_pars=None, create=None, iteration=None
@@ -265,29 +380,29 @@ class SnowEnsemble:
             self.temp_dest = model.model_copy(self.lat_idx, self.lon_idx)
 
             # Ensemble generator
-            for mbr in range(self.members):
+            noise = [None] * self.members
 
-                noise_tmp = updated_pars[:, mbr]
-                member_forcing, noise_k_tmp = met.perturb_parameters(
-                    self.forcing, noise=noise_tmp, update=True
-                )
-
-                state_tmp, dump_tmp = self._run_model(
-                    member_forcing,
-                    (
+            def members():
+                for mbr in range(self.members):
+                    member_forcing, noise[mbr] = met.perturb_parameters(
+                        self.forcing, noise=updated_pars[:, mbr], update=True
+                    )
+                    yield member_forcing, (
                         self.out_members_iter[mbr]
                         if step != 0 or self.real_time_restart
                         else None
-                    ),
-                )
+                    )
 
+            for mbr, (state_tmp, dump_tmp) in enumerate(
+                self._run_members(members())
+            ):
                 self.state_membres[mbr] = state_tmp.copy()
 
-                self.noise_iter[mbr] = noise_k_tmp.copy()
+                self.noise_iter[mbr] = noise[mbr].copy()
 
                 self.out_members_iter_temporal[mbr] = dump_tmp.copy()
 
-            self._remove_model_copy()
+            _remove_copy(self.temp_dest)
 
         else:  # if there is not obs data just write the kalman noise
             self.noise_iter = self.noise.copy()
@@ -338,27 +453,27 @@ class SnowEnsemble:
         self.temp_dest = model.model_copy(self.lat_idx, self.lon_idx)
 
         # Ensemble generator
-        for mbr in range(self.members):
+        noise = [None] * self.members
 
-            noise_tmp = mcmc_storage[:, mbr]
-            member_forcing, noise_k_tmp = met.perturb_parameters(
-                self.forcing, noise=noise_tmp, update=True
-            )
-
-            state_tmp, dump_tmp = self._run_model(
-                member_forcing,
-                (
+        def members():
+            for mbr in range(self.members):
+                member_forcing, noise[mbr] = met.perturb_parameters(
+                    self.forcing, noise=mcmc_storage[:, mbr], update=True
+                )
+                yield member_forcing, (
                     self.out_members_iter[mbr]
                     if step != 0 or self.real_time_restart
                     else None
-                ),
-            )
+                )
 
+        for mbr, (state_tmp, dump_tmp) in enumerate(
+            self._run_members(members())
+        ):
             self.state_members_mcmc[mbr] = state_tmp.copy()
             self.out_members_mcmc[mbr] = dump_tmp.copy()
-            self.noise_mcmc[mbr] = noise_k_tmp.copy()
+            self.noise_mcmc[mbr] = noise[mbr].copy()
 
-        self._remove_model_copy()
+        _remove_copy(self.temp_dest)
 
     def save_space(self):
 

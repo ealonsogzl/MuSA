@@ -70,6 +70,19 @@ def pre_cheks():
     if cfg.timeout and cfg.MPI:
         warnings.warn("timeout is ignored with MPI")
 
+    member_processes = getattr(cfg, "member_processes", None)
+    if member_processes is not None:
+        if not isinstance(member_processes, int) or member_processes < 1:
+            raise Exception(
+                "member_processes must be None or an integer >= 1, not "
+                + repr(member_processes)
+            )
+        if cfg.MPI and member_processes > 1:
+            warnings.warn(
+                "member_processes is ignored with MPI: the members run in "
+                "the process of each cell"
+            )
+
     if cfg.ensemble_members < 2 and cfg.da_algorithm != "deterministic_OL":
         raise Exception(
             "ensemble_members must be at least 2: one member has no "
