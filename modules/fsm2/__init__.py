@@ -8,6 +8,12 @@ Example
     simulacion, condiciones_finales = fsm2(
         forzamiento, condiciones_iniciales, configuracion
     )
+
+The Numba functions are compiled without fastmath, like FSM2 in Fortran
+(-O3): with fastmath the results changed in the round-off depending on what
+the process had compiled or loaded from the Numba cache before (the same run
+gave different results the first time and with the cache, or with different
+parallelizations).
 """
 
 from .api import (

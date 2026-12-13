@@ -10,7 +10,7 @@ from ._numeric import array_sum, cube, fourth
 from ._radiation import ludcmp, psih, psim, qsat
 
 
-@njit(cache=True, fastmath=True)
+@njit(cache=True)
 def srfb(params, cveg, Ds1, dt, fcans, fsnow, gs1, ks1, lveg, LW, Ps, Qa,
          SWsrf, Sveg, SWveg, Ta, tdif, Ts1, Tveg0, Ua, VAI, vegh,
          zT, zU, Tsrf, Qcan, Sice, Tcan, Tveg, Eveg):
@@ -704,7 +704,7 @@ def srfb(params, cveg, Ds1, dt, fcans, fsnow, gs1, ks1, lveg, LW, Ps, Qa,
 
     # Sublimation limited by available snow.  Ssub can be a round-off
     # residual when all the snow melts; treat values below this tolerance as
-    # zero so that fastmath's reassociation cannot flip the branch and zero
+    # zero so that the round-off cannot flip the branch and zero
     # the latent heat flux.  The tolerance is negligible in mass units
     # (1e-12 kg/m^2).
     subl = 0.0

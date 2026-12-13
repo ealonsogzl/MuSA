@@ -92,7 +92,7 @@ def _run_member_copy(lat_idx, lon_idx, *args):
         _remove_copy(temp_dest)
 
 
-def _member_process_init(compile_model):
+def _member_process_init():
     """Initializer of the member processes."""
     # Exit with the process that owns the pool: when safe_pool stops the
     # processes of the cells, nothing else would stop these ones
@@ -100,8 +100,6 @@ def _member_process_init(compile_model):
     threading.Thread(
         target=lambda: (parent.join(), os._exit(1)), daemon=True
     ).start()
-    if compile_model:
-        model.model_compile()
 
 
 _MEMBER_POOL = None
@@ -116,20 +114,10 @@ def _member_pool():
     global _MEMBER_POOL
     processes = getattr(cfg, "member_processes", None) or 1
     if _MEMBER_POOL is None and processes > 1 and not cfg.MPI:
-        # FSM2mem: main.py compiles the model in the main process only (not
-        # in the processes of the pools, nor with HPC.array), and the results
-        # change in the round-off with and without it: compile in the member
-        # processes as in this process
-        compile_model = (
-            cfg.numerical_model == "FSM2mem"
-            and mp.parent_process() is None
-            and cfg.parallelization != "HPC.array"
-        )
         _MEMBER_POOL = ProcessPoolExecutor(
             processes,
             mp_context=mp.get_context("spawn"),
             initializer=_member_process_init,
-            initargs=(compile_model,),
         )
         # At the exit of this process: before the queues of the pool close
         # (exitpriority 10) and before multiprocessing waits for its child
