@@ -11,7 +11,6 @@ import numpy as np
 from scipy.special import expit, logit
 import constants as cnt
 import config as cfg
-import modules.spatialMuSA as spM
 
 
 def pp_psychrometric(ta2, rh2, precc, ret_fr=False):
@@ -465,6 +464,8 @@ def perturb_parameters(
         strategy_tmp = perturbation_strategy[idv]
 
         if readGSC:
+            # import here spatialMuSA to avoid circular import
+            import modules.spatialMuSA as spM
             parameter = spM.read_parameter(
                 GSC_filename, lat_idx, lon_idx, var_tmp, member
             )
