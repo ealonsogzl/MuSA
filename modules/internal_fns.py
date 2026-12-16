@@ -485,12 +485,17 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
     # ProcessPoolExecutor instead of multiprocessing.Pool: if a worker dies
     # (e.g. killed when out of memory, or a crash in compiled code) the Pool
     # waits forever, the executor raises BrokenProcessPool
+
+    # Windows supports at most 61 workers
+    workers = min(nprocess, 61) if os.name == "nt" else nprocess
+    # Slower cells run their members in the processes of others
+    # (internal_class._member_processes)
+    left = mp.get_context().Value("i", len(inputs))
     executor = ProcessPoolExecutor(
-        # Windows supports at most 61 workers
-        max_workers=min(nprocess, 61) if os.name == "nt" else nprocess,
+        max_workers=workers,
         mp_context=mp.get_context(),  # spawn, see main.py
         initializer=set_forcing_block,
-        initargs=initargs,
+        initargs=initargs + ((left, workers),),
     )
     try:
         # timeout: for the whole chunk, from now
@@ -533,6 +538,10 @@ class CellTask:
                     )
                 )
             raise
+        finally:
+            if _CELLS_LEFT is not None:
+                with _CELLS_LEFT.get_lock():
+                    _CELLS_LEFT.value -= 1
 
 
 def _stop_executor(executor):
@@ -940,16 +949,37 @@ _FORCING_CACHE = {}
 _FORCING_BLOCK = {}
 _FORCING_BLOCK_CELLS = 1
 
+# Cells of the pool of this process not finished yet (a counter shared by
+# its processes) and the number of these processes. None: not known (MPI,
+# or the cells run in the main process). With HPC.array, the cells of the
+# task
+_CELLS_LEFT = None
+_CELL_PROCESSES = None
 
-def set_forcing_block(ncells, run_id=None):
+
+def set_forcing_block(ncells, run_id=None, cells=None):
     """
-    Pool initializer: cells read per pass over the forcing files, and the
-    id of the run (MPI workers do not inherit it from the environment).
+    Pool initializer: cells read per pass over the forcing files, the
+    id of the run (MPI workers do not inherit it from the environment),
+    and (counter of the cells left, processes of the pool).
     """
-    global _FORCING_BLOCK_CELLS
+    global _FORCING_BLOCK_CELLS, _CELLS_LEFT, _CELL_PROCESSES
     _FORCING_BLOCK_CELLS = max(1, int(ncells))
     if run_id:
         os.environ["MUSA_RUN_ID"] = run_id
+    if cells is not None:
+        _CELLS_LEFT, _CELL_PROCESSES = cells
+
+
+def cells_running():
+    """
+    Processes of the pool of this process that still have cells to run
+    (None: not known). An estimate: it counts the cells not finished, at
+    most one per process.
+    """
+    if _CELLS_LEFT is None:
+        return None
+    return max(1, min(_CELL_PROCESSES, _CELLS_LEFT.value))
 
 
 def check_hpc_task(task_number, task_id):
