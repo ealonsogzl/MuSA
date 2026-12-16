@@ -424,6 +424,7 @@ SMRT_sensor_list = "passive(frequency=[10.65e9, 18.7e9, 21e9, 36.5e9], theta=[30
 #   densities, but different from IBA at all densities (e.g. -20 to -40 K)
 # ATTENTION this is very experimental as it still uses DORT solver (!!)
 SMRT_emmodel = "iba"
+SMRT_n_max_stream = None  # None: SMRT default (32)
 
 # Soil under the snow, permittivity from Dobson85/Peplinski95: 
 # soil_wegmuller for passive sensors, iem_fung92 (rough-surface backscatter) for active.

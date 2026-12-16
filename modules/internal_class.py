@@ -103,28 +103,65 @@ def _member_process_init():
 
 
 _MEMBER_POOL = None
+_MEMBER_POOL_SIZE = 0
+
+
+def _member_processes():
+    """
+    Processes for the members of the cells of this process: member_processes
+    while all the processes of the pool of the cells have cells to run.
+    With the last cells of the pool, the nprocess * member_processes
+    processes are shared among the cells still running: the cores do not
+    wait idle for the slowest cells. Not more than the members.
+    """
+    processes = getattr(cfg, "member_processes", None)
+    if processes is None or cfg.MPI:
+        return 1
+    running = fns.cells_running()
+    if running is not None:
+        budget = fns._CELL_PROCESSES * processes
+        processes = max(processes, budget // running)
+    processes = min(processes, cfg.ensemble_members)
+    if os.name == "nt":  # Windows support at most 61 workers
+        processes = min(processes, 61)
+    return processes
 
 
 def _member_pool():
     """
     Processes that run the members of the cells of this process (None: run
-    them here). Made the first time and kept for all the cells, windows and
+    them here). Made the first time and kept for the cells, windows and
     iterations of this process.
     """
-    global _MEMBER_POOL
-    processes = getattr(cfg, "member_processes", None) or 1
-    if _MEMBER_POOL is None and processes > 1 and not cfg.MPI:
+    global _MEMBER_POOL, _MEMBER_POOL_SIZE
+    processes = _member_processes()
+    if processes > 1 and processes > _MEMBER_POOL_SIZE:
+        if _MEMBER_POOL is not None:  # no members in it
+            _MEMBER_POOL.shutdown(wait=True)
+
         _MEMBER_POOL = ProcessPoolExecutor(
             processes,
             mp_context=mp.get_context("spawn"),
             initializer=_member_process_init,
         )
+        _MEMBER_POOL_SIZE = processes
         # At the exit of this process: before the queues of the pool close
         # (exitpriority 10) and before multiprocessing waits for its child
         # processes (they would wait for work forever)
         Finalize(None, _MEMBER_POOL.shutdown, exitpriority=100)
     return _MEMBER_POOL
 
+def shutdown_member_pool():
+    """
+    Stop the member processes of this process (they keep the memory of the
+    models they ran). The next cell makes them again.
+    """
+    global _MEMBER_POOL, _MEMBER_POOL_SIZE
+    if _MEMBER_POOL is not None:
+        _MEMBER_POOL.shutdown(wait=True)
+        _MEMBER_POOL = None
+        _MEMBER_POOL_SIZE = 0
+        
 
 class SnowEnsemble:
     """
@@ -235,7 +272,7 @@ class SnowEnsemble:
                         self.observations,
                     )
                 )
-                if len(pending) >= 2 * cfg.member_processes:
+                if len(pending) >= 2 * _MEMBER_POOL_SIZE:
                     yield pending.popleft().result()
             while pending:
                 yield pending.popleft().result()
