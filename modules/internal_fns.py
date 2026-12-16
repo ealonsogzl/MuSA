@@ -551,6 +551,14 @@ class CellTask:
             if _CELLS_LEFT is not None:
                 with _CELLS_LEFT.get_lock():
                     _CELLS_LEFT.value -= 1
+                    left = _CELLS_LEFT.value
+
+                # Fewer cells left than processes: this process may have no
+                # cell left and it keeps the memory
+                if left < _CELL_PROCESSES:
+                    members = sys.modules.get("modules.internal_class")
+                    if members is not None:
+                        members.shutdown_member_pool()
 
 
 def _stop_executor(executor):

@@ -121,13 +121,16 @@ def _member_processes():
     if running is not None:
         budget = fns._CELL_PROCESSES * processes
         processes = max(processes, budget // running)
-    return min(processes, cfg.ensemble_members)
+    processes = min(processes, cfg.ensemble_members)
+    if os.name == "nt":  # Windows support at most 61 workers
+        processes = min(processes, 61)
+    return processes
 
 
 def _member_pool():
     """
     Processes that run the members of the cells of this process (None: run
-    them here). Made the first time and kept for all the cells, windows and
+    them here). Made the first time and kept for the cells, windows and
     iterations of this process.
     """
     global _MEMBER_POOL, _MEMBER_POOL_SIZE
@@ -148,6 +151,17 @@ def _member_pool():
         Finalize(None, _MEMBER_POOL.shutdown, exitpriority=100)
     return _MEMBER_POOL
 
+def shutdown_member_pool():
+    """
+    Stop the member processes of this process (they keep the memory of the
+    models they ran). The next cell makes them again.
+    """
+    global _MEMBER_POOL, _MEMBER_POOL_SIZE
+    if _MEMBER_POOL is not None:
+        _MEMBER_POOL.shutdown(wait=True)
+        _MEMBER_POOL = None
+        _MEMBER_POOL_SIZE = 0
+        
 
 class SnowEnsemble:
     """
