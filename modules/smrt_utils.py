@@ -92,7 +92,7 @@ def make_em_model(snowpack):
             emmodel_options=dict(dense_snow_correction="auto"),
             rtsolver_options=dort,
         )
-    return make_model("iba", "dort")
+    return make_model("iba", "dort", rtsolver_options=dort)
     
 
 
