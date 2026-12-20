@@ -83,6 +83,15 @@ def pre_cheks():
                 "the process of each cell"
             )
 
+    streams = getattr(cfg, "SMRT_n_max_stream", None)
+    if streams is not None and (
+        isinstance(streams, bool) or not isinstance(streams, int) or streams < 2
+    ):
+        raise Exception(
+            "SMRT_n_max_stream must be None or an integer >=2, not "
+            + repr(streams)
+        )
+
     if cfg.ensemble_members < 2 and cfg.da_algorithm != "deterministic_OL":
         raise Exception(
             "ensemble_members must be at least 2: one member has no "

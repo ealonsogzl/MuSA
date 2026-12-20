@@ -75,16 +75,24 @@ def make_em_model(snowpack):
             f"SMRT_emmodel = {name!r} not supported. "
             'Use "iba", "iba_dense" or "symsce_torquato21"'
         )
+
+    # DORT streams (cfg.SMRT_n_max_stream; None: the SMRT default, 32)
+    streams = getattr(cfg, "SMRT_n_max_stream", None)
+    dort = {} if streams is None else dict(n_max_stream=streams)
+
     if name == "symsce_torquato21":
-        return make_model("symsce_torquato21", "dort")
+        return make_model("symsce_torquato21", "dort", rtsolver_options=dort)
     # Without snow, make_snowpack adds a transparent layer: plain IBA then
     if name == "iba_dense" and all(
         layer.emmodel is None for layer in snowpack.layers
     ):
         return make_model(
-            "iba", "dort", emmodel_options=dict(dense_snow_correction="auto")
+            "iba",
+            "dort",
+            emmodel_options=dict(dense_snow_correction="auto"),
+            rtsolver_options=dort,
         )
-    return make_model("iba", "dort")
+    return make_model("iba", "dort", rtsolver_options=dort)
     
 
 

@@ -361,6 +361,9 @@ snowpack_tstep = 15
 # start of the run. Has to be a number (same for all cells), or "MAAT":
 # the mean air temperature of the first year of forcing.
 SOIL_T0 = 285.0
+# Minimum wind speed (m/s) given to SNOWPACK, or None if you don't know what
+# you're doing. Calm wind over bare soil can be a problem
+SNOWPACK_min_wind = 1.0
 
 # Parameterizations, see SNOWPACK documentation (keys of its .ini file)
 # turbulent exchange: RICHARDSON, NEUTRAL, MO_LOG_LINEAR, MO_HOLTSLAG,
@@ -424,6 +427,7 @@ SMRT_sensor_list = "passive(frequency=[10.65e9, 18.7e9, 21e9, 36.5e9], theta=[30
 #   densities, but different from IBA at all densities (e.g. -20 to -40 K)
 # ATTENTION this is very experimental as it still uses DORT solver (!!)
 SMRT_emmodel = "iba"
+SMRT_n_max_stream = None  # None: SMRT default (32)
 
 # Soil under the snow, permittivity from Dobson85/Peplinski95: 
 # soil_wegmuller for passive sensors, iem_fung92 (rough-surface backscatter) for active.

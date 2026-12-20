@@ -209,6 +209,11 @@ def stable_forcing(forcing_df):
     # Negative wind to 0
     temp_forz_def.loc[temp_forz_def["Ua"] < 0, "Ua"] = 0
 
+    # Wind speed has a floor for numerical instabilities
+    min_wind = getattr(cfg, "SNOWPACK_min_wind", None)
+    if min_wind is not None:
+        temp_forz_def["Ua"] = temp_forz_def["Ua"].clip(lower=min_wind)
+
     # RH limits
     temp_forz_def.loc[temp_forz_def["RH"] > 100, "RH"] = 100
     temp_forz_def.loc[temp_forz_def["RH"] < 0, "RH"] = 1
@@ -330,12 +335,12 @@ def write_smet(
             np.column_stack((timestamps, values)),
             fmt=[
                 "%s",  # timestamp
-                "%.1f",  # PSUM_PH
+                "%.2f",  # PSUM_PH
                 "%.1f",  # ISWR
                 "%.2f",  # ILWR
-                "%.1f",  # PSUM
+                "%.2f",  # PSUM
                 "%.2f",  # TA
-                "%.1f",  # RH
+                "%.2f",  # RH
                 "%.2f",  # VW
                 "%.2f",  # P
             ],
