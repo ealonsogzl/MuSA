@@ -361,6 +361,9 @@ snowpack_tstep = 15
 # start of the run. Has to be a number (same for all cells), or "MAAT":
 # the mean air temperature of the first year of forcing.
 SOIL_T0 = 285.0
+# Minimum wind speed (m/s) given to SNOWPACK, or None if you don't know what
+# you're doing. Calm wind over bare soil can be a problem
+SNOWPACK_min_wind = 1.0
 
 # Parameterizations, see SNOWPACK documentation (keys of its .ini file)
 # turbulent exchange: RICHARDSON, NEUTRAL, MO_LOG_LINEAR, MO_HOLTSLAG,
