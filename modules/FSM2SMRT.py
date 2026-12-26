@@ -38,23 +38,6 @@ def layer_columns():
     )
 
 
-def liquid_soil_water(Tsoil, Vsmc, fcly, fsnd):
-    """
-    Liquid water (m3 m-3) of a soil layer at Tsoil (K). FSM2 freezes part of
-    the total water (Vsmc, constant), but does not write how much: same
-    equations as in THERMAL.F90 and FSM2.F90.
-    """
-    Tm = 273.15
-    if Tsoil >= Tm:
-        return Vsmc
-
-    b = 3.1 + 15.7 * fcly - 0.3 * fsnd
-    sathh = 10 ** (0.17 - 0.63 * fcly - 1.58 * fsnd)
-    Vsat = 0.505 - 0.037 * fcly - 0.142 * fsnd
-    dPsidT = -917 * 0.334e6 / (1000 * 9.81 * Tm)
-    return min(Vsmc, Vsat * (dPsidT * (Tsoil - Tm) / sathh) ** (-1 / b))
-
-
 def run_SMRT(rows, statedataframe, forcing):
 
     # parameters of the cell (constants.py or the forcing files)
@@ -107,7 +90,7 @@ def run_SMRT(rows, statedataframe, forcing):
         substrate = su.make_substrate(
             sensor,
             temperature=Tsoil,
-            moisture=liquid_soil_water(Tsoil, Vsmc, fcly, fsnd),
+            water=Vsmc,
             sand=fsnd,
             clay=fcly,
         )

@@ -1016,6 +1016,7 @@ def model_read_output(wd_path, step, read_dump=True):
         pro_vars.update({
             "0503": "Tsnow",  # Temp (C)
             "0506": "lWE",  # liquid water content by volume (%)
+            "0515": "ice",  # ice volume fraction (%), only for the soil
             "0535": "Rgrnm",  # optical equivalent grain size (mm)
         })
     if pro_vars:
@@ -1073,6 +1074,7 @@ def model_read_output(wd_path, step, read_dump=True):
             "rhosnw": (1.0, 0.0),  # kg m-3
             "Tsnow": (1.0, 273.15),  # C -> K
             "lWE": (1 / 100, 0.0),  # % -> fraction
+            "ice": (1 / 100, 0.0),  # % -> fraction
             "Rgrnm": (1 / 2000, 0.0),  # grain size (mm) -> radius (m)
         }
 
@@ -1081,10 +1083,12 @@ def model_read_output(wd_path, step, read_dump=True):
         offset = np.array([units[v][1] for v in var])
         df = df * factor + offset
 
-        # temperature (K) and liquid water (m3 m-3) of the top soil element,
-        # for the SMRT substrate
-        df["Tsoil1"] = df[f"Tsnow_layer{len(SOIL_DZ)}"]
-        df["Wsoil1"] = df[f"lWE_layer{len(SOIL_DZ)}"]
+        # temperature (K) and total water (liquid and ice, as m3 of water per
+        # m3) of the top soil element, for the SMRT substrate
+        top = len(SOIL_DZ)
+        df["Tsoil1"] = df[f"Tsnow_layer{top}"]
+        df["Wsoil1"] = df[f"lWE_layer{top}"] + 0.917 * df[f"ice_layer{top}"]
+        df = df.drop(columns=df.filter(regex=r"^ice_layer").columns)
         df = drop_soil(df, snow_only=("Rgrnm",))
 
         state = pd.concat(

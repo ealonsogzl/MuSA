@@ -55,12 +55,12 @@ def run_SMRT(rows, statedataframe, forcing):
         corr_length = k * (4 / 3) * (1 - rhosnw / 917.0) * Rgrnm
         temperature = tsnow
         density = rhosnw
-        # Soil, with the temperature and the liquid water of the top soil
+        # Soil, with the temperature and the total water of the top soil
         # element of SNOWPACK
         substrate = su.make_substrate(
             sensor,
             temperature=statedataframe["Tsoil1"].values[row],
-            moisture=statedataframe["Wsoil1"].values[row],
+            water=statedataframe["Wsoil1"].values[row],
             sand=cnt.fsnd,
             clay=cnt.fcly,
         )

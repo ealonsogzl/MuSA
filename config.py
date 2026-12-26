@@ -434,8 +434,9 @@ SMRT_n_max_stream = None  # None: SMRT default (32)
 # The temperature (first soil layer), sand (fsnd) and clay (fcly) are always
 # those of the snow model
 SMRT_soil = {
-    # m3 m-3. None: liquid water of the first soil layer of the snow model. A
-    # number: that value in all the cells and dates, only in SMRT
+    # Liquid water, m3 m-3. None: from the water and the temperature of the
+    # first soil layer of the snow model (part of it stays liquid below 0 C).
+    # A number: that value in all the cells and dates, only in SMRT
     "moisture": None,
     "roughness_rms": 5e-3,  # m
     "corr_length": 5e-2,  # m, surface correlation length (active only)

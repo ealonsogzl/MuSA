@@ -23,8 +23,8 @@ DEFAULT_SOIL = {
     "corr_length": 5e-2,
 }
 
-# Minimum moisture of the soil (m3 m-3). SMRT fails with 0, e.g. when all the
-# soil water of SNOWPACK is frozen
+# Minimum moisture of the soil (m3 m-3). SMRT fails with 0, e.g. when the soil
+# of SNOWPACK dries in summer
 MIN_MOISTURE = 1e-3
 
 # Below this value, SMRT gives zero backscatter (i.e. -200 dB for 0)
@@ -97,14 +97,33 @@ def make_em_model(snowpack):
     
 
 
-def make_substrate(sensor, temperature, moisture, sand, clay):
-    """Soil under the snow, with the temperature (K), moisture (liquid water,
-    m3 m-3) and sand and clay fractions of the snow model. The moisture of
-    cfg.SMRT_soil replaces that of the model if it is not None.
+def liquid_soil_water(temperature, water, sand, clay):
+    """Liquid part (m3 m-3) of the total water (liquid and ice, m3 m-3) of a
+    soil layer at this temperature (K). Freezing curve of FSM2 (THERMAL.F90
+    and FSM2.F90), which does not write the liquid water. SNOWPACK freezes all
+    the water of the soil just below 0 C, but real soils keep part of it
+    liquid, so the curve is used for both models"""
+    Tm = 273.15
+    if temperature >= Tm:
+        return water
+
+    b = 3.1 + 15.7 * clay - 0.3 * sand
+    sathh = 10 ** (0.17 - 0.63 * clay - 1.58 * sand)
+    Vsat = 0.505 - 0.037 * clay - 0.142 * sand
+    dPsidT = -917 * 0.334e6 / (1000 * 9.81 * Tm)
+    liquid = Vsat * (dPsidT * (temperature - Tm) / sathh) ** (-1 / b)
+    return min(water, liquid)
+
+
+def make_substrate(sensor, temperature, water, sand, clay):
+    """Soil under the snow, with the temperature (K), total water (liquid and
+    ice, m3 m-3) and sand and clay fractions of the snow model. Its moisture
+    is the liquid part of the water, or that of cfg.SMRT_soil if not None.
     Passive: soil_wegmuller; Active: iem_fung92"""
     soil = {**DEFAULT_SOIL, **cfg.SMRT_soil}
-    if soil["moisture"] is not None:
-        moisture = soil["moisture"]
+    moisture = soil["moisture"]
+    if moisture is None:
+        moisture = liquid_soil_water(temperature, water, sand, clay)
     common = dict(
         temperature=temperature,
         moisture=max(moisture, MIN_MOISTURE),
