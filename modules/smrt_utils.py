@@ -16,15 +16,16 @@ import xarray as xr
 import config as cfg
 from smrt import make_model, make_soil, sensor_list  # noqa: F401 (sensor list used by eval)
 
-# Soil used before cfg.SMRT_soil existed; also fills keys missing from it
+# Fills the keys missing from cfg.SMRT_soil. None: from the snow model
 DEFAULT_SOIL = {
-    "moisture": 0.20435,
-    "sand": 0.6,
-    "clay": 0.3,
-    "drymatter": 1100,
+    "moisture": None,
     "roughness_rms": 5e-3,
     "corr_length": 5e-2,
 }
+
+# Minimum moisture of the soil (m3 m-3). SMRT fails with 0, e.g. when all the
+# soil water of SNOWPACK is frozen
+MIN_MOISTURE = 1e-3
 
 # Below this value, SMRT gives zero backscatter (i.e. -200 dB for 0)
 SIGMA_DB_MIN = -150.0
@@ -96,16 +97,19 @@ def make_em_model(snowpack):
     
 
 
-def make_substrate(sensor, temperature):
-    """Soil under the snow from cfg.SMRT_soil. The temperature (K) comes
-    from each model. Passive: soil_wegmuller; Active: iem_fung92"""
+def make_substrate(sensor, temperature, moisture, sand, clay):
+    """Soil under the snow, with the temperature (K), moisture (liquid water,
+    m3 m-3) and sand and clay fractions of the snow model. The moisture of
+    cfg.SMRT_soil replaces that of the model if it is not None.
+    Passive: soil_wegmuller; Active: iem_fung92"""
     soil = {**DEFAULT_SOIL, **cfg.SMRT_soil}
+    if soil["moisture"] is not None:
+        moisture = soil["moisture"]
     common = dict(
         temperature=temperature,
-        moisture=soil["moisture"],
-        sand=soil["sand"],
-        clay=soil["clay"],
-        drymatter=soil["drymatter"],
+        moisture=max(moisture, MIN_MOISTURE),
+        sand=sand,
+        clay=clay,
         roughness_rms=soil["roughness_rms"],
     )
     if is_active(sensor):

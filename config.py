@@ -431,13 +431,12 @@ SMRT_n_max_stream = None  # None: SMRT default (32)
 
 # Soil under the snow, permittivity from Dobson85/Peplinski95: 
 # soil_wegmuller for passive sensors, iem_fung92 (rough-surface backscatter) for active.
-# The soil temperature is not set here: FSM2 uses its first soil layer, and
-# SNOWPACK 273.15 K
+# The temperature (first soil layer), sand (fsnd) and clay (fcly) are always
+# those of the snow model
 SMRT_soil = {
-    "moisture": 0.20435,  # volumetric (m3 m-3)
-    "sand": 0.6,  # fraction
-    "clay": 0.3,  # fraction
-    "drymatter": 1100,  # kg m-3
+    # m3 m-3. None: liquid water of the first soil layer of the snow model. A
+    # number: that value in all the cells and dates, only in SMRT
+    "moisture": None,
     "roughness_rms": 5e-3,  # m
     "corr_length": 5e-2,  # m, surface correlation length (active only)
 }

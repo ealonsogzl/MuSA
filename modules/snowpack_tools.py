@@ -1081,8 +1081,10 @@ def model_read_output(wd_path, step, read_dump=True):
         offset = np.array([units[v][1] for v in var])
         df = df * factor + offset
 
-        # temperature of the top soil element (K), for the SMRT substrate
+        # temperature (K) and liquid water (m3 m-3) of the top soil element,
+        # for the SMRT substrate
         df["Tsoil1"] = df[f"Tsnow_layer{len(SOIL_DZ)}"]
+        df["Wsoil1"] = df[f"lWE_layer{len(SOIL_DZ)}"]
         df = drop_soil(df, snow_only=("Rgrnm",))
 
         state = pd.concat(
