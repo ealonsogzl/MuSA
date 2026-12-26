@@ -43,6 +43,11 @@ model_columns = tuple(model_columns)
 # The bottom of the soil is insulated (SOIL_FLUX = TRUE, GEO_HEAT = 0), so no TSG is needed
 SOIL_DZ = (0.1, 0.2, 0.4, 0.8)
 SOIL_FSAT = 0.5
+# Grain size of the soil (mm), the same in the 4 layers. SNOWPACK gets from it
+# the water that the soil holds (0.32 / sqrt(rg) + 0.02 if rg < 17): with 3 it
+# can hold the initial water. With 10000 (rock) it holds 1 % and the soil dries
+# in the first hour
+SOIL_RG = 3
 
 
 def model_copy(y_id, x_id):
@@ -531,7 +536,7 @@ def write_empty_smet(
     soil = "".join(
         f"{profile_date} {dz:.3f} {soil_t0:.3f} 0.0000 {f_w:.4f} {f_v:.4f} "
         f"{f_s:.4f} {rho_s:.1f} {k_s:.4f} {c_s:.2f} "
-        "10000 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
+        f"{SOIL_RG} 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
         for dz in SOIL_DZ[::-1]
     )
 
