@@ -870,6 +870,66 @@ class TestResults(unittest.TestCase):
                         {"Assimilation_steps": [0, n]}, 0)
         self.assertTrue((da["sdError"] == 0.04).all())
 
+    def test_spatial_parameters(self):
+        """
+        Spatial_propagation: mean and sd of the perturbation parameters in
+        normal space, for all the members and strategies.
+        """
+        import types
+
+        import pandas as pd
+
+        import constants as cnt
+
+        rng = np.random.default_rng(0)
+        strategies = {"Ta": "normal", "SW": "lognormal",
+                      "Prec": "logitnormal_mult"}
+        folder = tempfile.mkdtemp()
+        try:
+            with config(implementation="Spatial_propagation",
+                        da_algorithm="IES", da_DAW=None, max_iterations=1,
+                        output_path=folder, spatial_in_mem=False,
+                        vars_to_perturbate=list(strategies),
+                        perturbation_strategy=list(strategies.values())):
+                starts = list(spM.domain_steps())
+                n_steps = 17520  # of the whole simulation
+                ends = starts[1:] + [n_steps]
+                whole = pd.DataFrame(0.0, index=range(n_steps),
+                                     columns=res.model.model_columns)
+                normal = rng.normal(size=(len(starts), 6, 3))
+                for step, n in enumerate(np.subtract(ends, starts)):
+                    noise = []
+                    for ta, sw, prec in normal[step]:
+                        factors = {"Ta": ta, "SW": np.exp(sw),
+                                   "Prec": met.gexpit(
+                                       prec, cnt.lower_bounds["Prec"],
+                                       cnt.upper_bounds["Prec"])}
+                        noise.append({
+                            var: np.repeat(x, n) for var, x in factors.items()
+                        })
+                    ensemble = types.SimpleNamespace(
+                        noise_iter=noise, wgth=np.ones(6) / 6,
+                        state_membres=[whole[:n]] * 6, origin_state=whole,
+                        observations=np.zeros(n), errors=np.zeros(n),
+                    )
+                    ifn.io_write(os.path.join(
+                        folder, "{}_0it_ensbl_0_0_obs_1.pkl.blp".format(step)
+                    ), ensemble)
+                spM.collect_results(0, 0)
+                da = ifn.io_read(os.path.join(folder, "cell_0_0.pkl.blp"))
+            da = da["DA_Results"].iloc[starts]
+            for i, var in enumerate(strategies):
+                np.testing.assert_allclose(
+                    da[var + "_noise_mean"], normal[:, :, i].mean(axis=1),
+                    rtol=1e-5, err_msg=var
+                )
+                np.testing.assert_allclose(
+                    da[var + "_noise_sd"], normal[:, :, i].std(axis=1),
+                    rtol=1e-5, err_msg=var
+                )
+        finally:
+            shutil.rmtree(folder)
+
 
 if __name__ == "__main__":
     unittest.main()

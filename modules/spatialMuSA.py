@@ -1670,14 +1670,16 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
                 for x in range(len(Ensemble.noise_iter))
             ]
             noise_ens_temp = np.vstack(noise_ens_temp)
+            # one row with a value per member (constant in the window, there is
+            # no dynamic noise in Spatial_propagation)
             noise_ens_temp = flt.transform_space(
-                noise_ens_temp,
+                noise_ens_temp[:, 0][np.newaxis, :],
                 "to_normal",
                 pert_stra=cfg.perturbation_strategy[cont],
                 vari=var_p,
             )
 
-            d1 = DescrStatsW(noise_ens_temp, weights=Ensemble.wgth)
+            d1 = DescrStatsW(noise_ens_temp[0], weights=Ensemble.wgth)
             noise_tmp_avg = d1.mean
             noise_tmp_sd = d1.std
 
