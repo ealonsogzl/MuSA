@@ -1468,7 +1468,8 @@ def simulation_steps(observations, dates_obs):
                     & (window_obs_idx < step)
                 )
                 for step in assimilation_steps
-            ]
+            ],
+            dtype=bool,  # also if empty (da_DAW > half of the period)
         )
 
         assimilation_steps = assimilation_steps[has_observations]
