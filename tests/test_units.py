@@ -565,6 +565,41 @@ class TestResampling(unittest.TestCase):
                                        err_msg=name)
 
 
+class TestScalars(unittest.TestCase):
+    """
+    NumPy >= 2.4 does not convert an array of one element to a scalar (a
+    DeprecationWarning before, an error in these tests).
+    """
+
+    def setUp(self):
+        catch = warnings.catch_warnings()
+        catch.__enter__()
+        self.addCleanup(catch.__exit__, None, None, None)
+        warnings.simplefilter("error", DeprecationWarning)
+        np.random.seed(0)
+
+    def test_redraw_prior(self):
+        with config(vars_to_perturbate=["Ta", "Prec", "SW"],
+                    perturbation_strategy=["normal", "logitnormal_mult",
+                                           "lognormal"]):
+            new = flt.redraw(np.array([[2.0, 0.0], [0.0, 0.0], [0.0, 0.0]]))
+        # without spread: the mean, in the space of each strategy
+        middle = (flt.cnt.lower_bounds["Prec"]
+                  + flt.cnt.upper_bounds["Prec"]) / 2
+        np.testing.assert_allclose(new, [2.0, middle, 1.0])
+
+    def test_mcmc_with_emulator(self):
+        parameters = np.random.randn(2, 20)
+        with config(vars_to_perturbate=["Ta", "Prec"]):
+            accepted, chain = flt.AI_mcmc(
+                parameters, parameters[:1] + 1.0, np.array([[1.5]]),
+                np.array([0.1]), chain_len=50, adaptive=True
+            )
+        self.assertEqual(chain.shape, (50, 2))
+        self.assertTrue(np.isfinite(chain).all())
+        self.assertTrue(0 < accepted <= 50)
+
+
 class TestAMIS(unittest.TestCase):
     def test_many_observations(self):
         """

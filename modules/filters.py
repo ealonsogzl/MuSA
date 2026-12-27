@@ -643,7 +643,7 @@ def AI_mcmc(
         nll, sd = gp_emul.predict(phip, return_std=True)
 
         Up = neglogpost(nll, phip, SD0, m0)
-        mh = min(1.0, float(np.exp(-Up + Uc)))
+        mh = min(1.0, np.exp(-Up + Uc).item())
         u = np.random.rand()
         accept = mh > u
         if accept:
@@ -1109,7 +1109,7 @@ def redraw(func_shape):
                 new_pert, lower_bounds[varindict], upper_bounds[varindict]
             )
 
-        storage[count] = new_pert
+        storage[count] = new_pert[0]
 
     return storage
 
