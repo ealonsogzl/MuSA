@@ -99,6 +99,18 @@ class TestWindows(unittest.TestCase):
             )["Assimilation_steps"]
         self.assertEqual(list(steps), [0, 719, 5039, len(del_t)])
 
+    def test_daw_longer_than_half_the_period(self):
+        """One window with the whole period (it was an IndexError)."""
+        n = 17520
+        for daw, expected in ((n // 2, [0, n // 2 - 1, n]),
+                              (n // 2 + 1, [0, n]), (n + 1, [0, n])):
+            with config(da_algorithm="PBS", da_DAW=daw, load_prev_run=False,
+                        date_ini="2018-09-01 00:00",
+                        date_end="2020-08-30 23:00"):
+                del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
+                steps = ifn.simulation_steps(np.ones(n), del_t[[100, 5000]])
+            self.assertEqual(list(steps["Assimilation_steps"]), expected)
+
     def test_three_hours(self):
         w = self.windows(date_ini="2018-09-01 00:00",
                          date_end="2020-08-30 21:00", dt=10800)
