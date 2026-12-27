@@ -69,8 +69,7 @@ def _run_member(forcing, dump, step, observations, temp_dest):
         raise Exception("Numerical model not implemented")
 
     if cfg.run_smrt:  # FSM2, FSM2mem or SNOWPACK (pre_cheks)
-        k = forcing["k"].values[0]
-        state = smrt.run_SMRT(_smrt_rows(observations), state, k)
+        state = smrt.run_SMRT(_smrt_rows(observations), state, forcing)
 
     return state, dump
 

@@ -651,6 +651,37 @@ class TestModels(unittest.TestCase):
             self.assertEqual(cols[0], "Rgrn1")
             self.assertEqual(cols[-1], "Sliq{}".format(n))
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("smrt"), "needs SMRT (pip install -e .[smrt])"
+    )
+    def test_soil_for_smrt(self):
+        import modules.smrt_utils as su
+
+        # liquid soil water: values written by FSM2 (sthu of THERMAL.F90)
+        for Tsoil, liquid in ((280.0, 0.20435), (272.5002, 0.17357),
+                              (268.6917, 0.13485), (266.7117, 0.12851)):
+            self.assertAlmostEqual(
+                su.liquid_soil_water(Tsoil, 0.20435, sand=0.6, clay=0.3),
+                liquid, 4
+            )
+
+        # moisture of SMRT_soil. None: liquid part of the water of the model.
+        # A number replaces it, at any temperature
+        for moisture, celsius, used in (
+            (None, 0.0, 0.2), (None, -0.5, 0.180), (None, -1.0, 0.164),
+            (None, -2.0, 0.150), (None, -5.0, 0.133), (None, -10.0, 0.121),
+            (0.3, -5.0, 0.3), (0.3, 5.0, 0.3), (0.0, 5.0, su.MIN_MOISTURE),
+        ):
+            with config(SMRT_soil={"moisture": moisture}):
+                soil = su.make_substrate(
+                    su.sensor_list.passive(10.65e9, 55),
+                    temperature=273.15 + celsius, water=0.2, sand=0.6,
+                    clay=0.3
+                )
+            self.assertAlmostEqual(soil.moisture, used, 3)
+            self.assertEqual((soil.sand, soil.clay), (0.6, 0.3))
+            self.assertTrue(np.isfinite(soil.permittivity(10.65e9)))
+
 
 class TestPool(unittest.TestCase):
     """Parallel runs of cells (internal_fns.safe_pool / pool_wrap)."""

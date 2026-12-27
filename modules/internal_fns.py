@@ -1547,9 +1547,7 @@ def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
         )
     if cfg.run_smrt:
         smrt = import_smrt()
-        state = smrt.run_SMRT(
-            smrt_daily_rows(del_t), state, real_forcing["k"].values[0]
-        )
+        state = smrt.run_SMRT(smrt_daily_rows(del_t), state, real_forcing)
     state.columns = list(model.model_columns)
     state.insert(0, "Date", [x.strftime("%d/%m/%Y-%H:%M") for x in del_t])
 

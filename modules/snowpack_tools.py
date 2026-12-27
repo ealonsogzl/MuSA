@@ -43,6 +43,11 @@ model_columns = tuple(model_columns)
 # The bottom of the soil is insulated (SOIL_FLUX = TRUE, GEO_HEAT = 0), so no TSG is needed
 SOIL_DZ = (0.1, 0.2, 0.4, 0.8)
 SOIL_FSAT = 0.5
+# Grain size of the soil (mm), the same in the 4 layers. SNOWPACK gets from it
+# the water that the soil holds (0.32 / sqrt(rg) + 0.02 if rg < 17): with 3 it
+# can hold the initial water. With 10000 (rock) it holds 1 % and the soil dries
+# in the first hour
+SOIL_RG = 3
 
 
 def model_copy(y_id, x_id):
@@ -531,7 +536,7 @@ def write_empty_smet(
     soil = "".join(
         f"{profile_date} {dz:.3f} {soil_t0:.3f} 0.0000 {f_w:.4f} {f_v:.4f} "
         f"{f_s:.4f} {rho_s:.1f} {k_s:.4f} {c_s:.2f} "
-        "10000 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
+        f"{SOIL_RG} 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
         for dz in SOIL_DZ[::-1]
     )
 
@@ -1011,6 +1016,7 @@ def model_read_output(wd_path, step, read_dump=True):
         pro_vars.update({
             "0503": "Tsnow",  # Temp (C)
             "0506": "lWE",  # liquid water content by volume (%)
+            "0515": "ice",  # ice volume fraction (%), only for the soil
             "0535": "Rgrnm",  # optical equivalent grain size (mm)
         })
     if pro_vars:
@@ -1068,6 +1074,7 @@ def model_read_output(wd_path, step, read_dump=True):
             "rhosnw": (1.0, 0.0),  # kg m-3
             "Tsnow": (1.0, 273.15),  # C -> K
             "lWE": (1 / 100, 0.0),  # % -> fraction
+            "ice": (1 / 100, 0.0),  # % -> fraction
             "Rgrnm": (1 / 2000, 0.0),  # grain size (mm) -> radius (m)
         }
 
@@ -1076,8 +1083,12 @@ def model_read_output(wd_path, step, read_dump=True):
         offset = np.array([units[v][1] for v in var])
         df = df * factor + offset
 
-        # temperature of the top soil element (K), for the SMRT substrate
-        df["Tsoil1"] = df[f"Tsnow_layer{len(SOIL_DZ)}"]
+        # temperature (K) and total water (liquid and ice, as m3 of water per
+        # m3) of the top soil element, for the SMRT substrate
+        top = len(SOIL_DZ)
+        df["Tsoil1"] = df[f"Tsnow_layer{top}"]
+        df["Wsoil1"] = df[f"lWE_layer{top}"] + 0.917 * df[f"ice_layer{top}"]
+        df = df.drop(columns=df.filter(regex=r"^ice_layer").columns)
         df = drop_soil(df, snow_only=("Rgrnm",))
 
         state = pd.concat(

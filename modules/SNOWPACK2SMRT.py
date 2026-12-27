@@ -8,13 +8,15 @@ Author: Esteban Alonso González - alonsoe@ipe.csic.es
 import pandas as pd
 import numpy as np
 import config as cfg
+import constants as cnt
 from modules.threading_utils import threadpool_limits_safe
 from smrt import make_snowpack
 import modules.smrt_utils as su
 
 
-def run_SMRT(rows, statedataframe, k):
+def run_SMRT(rows, statedataframe, forcing):
 
+    k = forcing["k"].values[0]
     results_list = []
     sensor = su.get_sensor()
     names = su.column_names(sensor)  # also without observation rows
@@ -53,9 +55,15 @@ def run_SMRT(rows, statedataframe, k):
         corr_length = k * (4 / 3) * (1 - rhosnw / 917.0) * Rgrnm
         temperature = tsnow
         density = rhosnw
-        # Soil, at the temperature of the top soil element of SNOWPACK
-        Tsoil = statedataframe["Tsoil1"].values[row]
-        substrate = su.make_substrate(sensor, temperature=Tsoil)
+        # Soil, with the temperature and the total water of the top soil
+        # element of SNOWPACK
+        substrate = su.make_substrate(
+            sensor,
+            temperature=statedataframe["Tsoil1"].values[row],
+            water=statedataframe["Wsoil1"].values[row],
+            sand=cnt.fsnd,
+            clay=cnt.fcly,
+        )
 
         temperature[lWE > 0.0] = 273.15
         temperature[temperature > 273.15] = 273.15
@@ -89,8 +97,8 @@ def run_SMRT(rows, statedataframe, k):
 
     statedataframe = statedataframe.join(results_df)
 
-    # profile columns and Tsoil1 (not in the state of SNOWPACK)
-    cols = statedataframe.filter(regex=r"layer|^Tsoil1$").columns
+    # profile and soil columns (not in the state of SNOWPACK)
+    cols = statedataframe.filter(regex=r"layer|^[TW]soil1$").columns
     statedataframe = statedataframe.drop(columns=cols)
 
     return statedataframe
