@@ -139,9 +139,14 @@ def forcing_table(lat_idx, lon_idx, step=0):
     forcing_df = ifn.read_intermediate_forcing(final_directory, step)
     if forcing_df is None:
 
-        # k of SMRT from the forcing files with param_var_names, or
-        # constants.py
-        parameters = {"k": cnt.k} if cfg.run_smrt else {}
+        # k of SMRT (or k_factor with SMRT_k_layers) from the forcing files
+        # with param_var_names, or constants.py
+        parameters = {}
+        if cfg.run_smrt:
+            if getattr(cfg, "SMRT_k_layers", False):
+                parameters = {"k_factor": cnt.k_factor}
+            else:
+                parameters = {"k": cnt.k}
 
         forcing_df = ifn.read_forcing(
             lat_idx, lon_idx, FORCING_VARIABLES, parameters
@@ -1016,6 +1021,8 @@ def model_read_output(wd_path, step, read_dump=True):
         pro_vars.update({
             "0503": "Tsnow",  # Temp (C)
             "0506": "lWE",  # liquid water content by volume (%)
+            "0509": "sph",  # sphericity (0-1)
+            "0512": "gsz",  # classic grain size (mm)
             "0515": "ice",  # ice volume fraction (%), only for the soil
             "0535": "Rgrnm",  # optical equivalent grain size (mm)
         })
@@ -1074,6 +1081,8 @@ def model_read_output(wd_path, step, read_dump=True):
             "rhosnw": (1.0, 0.0),  # kg m-3
             "Tsnow": (1.0, 273.15),  # C -> K
             "lWE": (1 / 100, 0.0),  # % -> fraction
+            "sph": (1.0, 0.0),  # 0-1
+            "gsz": (1.0, 0.0),  # stays in mm
             "ice": (1 / 100, 0.0),  # % -> fraction
             "Rgrnm": (1 / 2000, 0.0),  # grain size (mm) -> radius (m)
         }
@@ -1089,7 +1098,7 @@ def model_read_output(wd_path, step, read_dump=True):
         df["Tsoil1"] = df[f"Tsnow_layer{top}"]
         df["Wsoil1"] = df[f"lWE_layer{top}"] + 0.917 * df[f"ice_layer{top}"]
         df = df.drop(columns=df.filter(regex=r"^ice_layer").columns)
-        df = drop_soil(df, snow_only=("Rgrnm",))
+        df = drop_soil(df, snow_only=("Rgrnm", "sph", "gsz"))
 
         state = pd.concat(
             [state.reset_index(drop=True), df.reset_index(drop=True)], axis=1

@@ -225,6 +225,7 @@ PERTURBATION_KIND = {
     "Prec": "multiplicative",
     "SW": "multiplicative",
     "Ua": "multiplicative",
+    "k_factor": "multiplicative",  # SMRT_k_layers
     "Ta": "additive",
     "LW": "additive",
     "RH": "additive",

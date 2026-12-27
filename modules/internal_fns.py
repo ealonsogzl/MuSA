@@ -231,6 +231,24 @@ def pre_cheks():
             + cfg.numerical_model
         )
 
+    # k in all the layers, or k_factor with a k per layer
+    k_layers = getattr(cfg, "SMRT_k_layers", False)
+    if k_layers and cfg.numerical_model != "SNOWPACK":
+        raise Exception(
+            "SMRT_k_layers is only available with SNOWPACK, not with "
+            + cfg.numerical_model
+        )
+    if k_layers and "k" in cfg.vars_to_perturbate:
+        raise Exception(
+            "vars_to_perturbate: use k_factor instead of k with "
+            "SMRT_k_layers = True"
+        )
+    if not k_layers and "k_factor" in cfg.vars_to_perturbate:
+        raise Exception(
+            "vars_to_perturbate: k_factor needs SMRT_k_layers = True (only "
+            "with SNOWPACK); use k instead"
+        )
+
     smrt_hour = getattr(cfg, "SMRT_daily_hour", None)
     if smrt_hour is not None:
         if cfg.da_algorithm != "deterministic_OL":
@@ -998,6 +1016,7 @@ def _forcing_source():
         cfg.numerical_model,
         cfg.SOIL_T0,  # Tsoil0 of SNOWPACK
         cfg.run_smrt,  # k of SNOWPACK
+        getattr(cfg, "SMRT_k_layers", False),  # k_factor instead of k
     )
 
 
@@ -1010,8 +1029,8 @@ def read_intermediate_forcing(final_directory, step):
             return forcing_df
         warnings.warn(
             "restart_forcing: intermediate forcing of another forcing, "
-            "period, model, SOIL_T0 or run_smrt (or an older MuSA); reading "
-            "the forcing files"
+            "period, model, SOIL_T0, run_smrt or SMRT_k_layers (or an older "
+            "MuSA); reading the forcing files"
         )
     run_file = _run_forcing_file(final_directory)
     if (

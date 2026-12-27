@@ -429,6 +429,12 @@ SMRT_sensor_list = "passive(frequency=[10.65e9, 18.7e9, 21e9, 36.5e9], theta=[30
 SMRT_emmodel = "iba"
 SMRT_n_max_stream = None  # None: SMRT default (32)
 
+# Polydispersity of the snow (k), only with SNOWPACK. False: the same k in all
+# the layers. True: a different k in each layer from its grain type, higher in
+# depth hoar (values in constants.py). To perturb it, or to read it with
+# param_var_names, use then k_factor (multiplies all the layers) instead of k
+SMRT_k_layers = False
+
 # Soil under the snow, permittivity from Dobson85/Peplinski95: 
 # soil_wegmuller for passive sensors, iem_fung92 (rough-surface backscatter) for active.
 # The temperature (first soil layer), sand (fsnd) and clay (fcly) are always

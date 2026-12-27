@@ -683,6 +683,160 @@ class TestModels(unittest.TestCase):
             self.assertTrue(np.isfinite(soil.permittivity(10.65e9)))
 
 
+@unittest.skipUnless(
+    importlib.util.find_spec("smrt"), "needs SMRT (pip install -e .[smrt])"
+)
+class TestSnowpackSMRT(unittest.TestCase):
+    """k of each layer and limit of the grains (SNOWPACK2SMRT)."""
+
+    # layers from bottom to top, as in SNOWPACK: depth hoar, rounded grains
+    # and new snow. The last one is empty (NaN): fewer layers in this timestep
+    LAYERS = {
+        "Dsnw": [0.1, 0.4, 0.6, np.nan],  # height of the top (m)
+        "rhosnw": [300.0, 350.0, 150.0, np.nan],
+        "Tsnow": [270.0, 266.0, 262.0, np.nan],
+        "lWE": [0.0, 0.0, 0.0, np.nan],
+        "Rgrnm": [8e-4, 2e-4, 1e-4, np.nan],  # m
+        "gsz": [2.5, 0.6, 0.4, np.nan],  # mm
+        "sph": [0.1, 0.9, 0.5, np.nan],
+    }
+
+    def run_smrt(self, forcing, **values):
+        """Layers given to SMRT and the state with its results"""
+        import pandas as pd
+
+        import modules.SNOWPACK2SMRT as snp
+
+        state = {"snd": [0.6], "SWE": [165.0], "Tsoil1": [272.0],
+                 "Wsoil1": [0.2]}
+        for name, layers in self.LAYERS.items():
+            for i, value in enumerate(layers):
+                state["{}_layer{}".format(name, i + 1)] = [value]
+        with config(SMRT_sensor_list="passive(36.5e9, 55)", **values):
+            with mock.patch.object(
+                snp, "make_snowpack", wraps=snp.make_snowpack
+            ) as snowpack:
+                out = snp.run_SMRT(
+                    [0], pd.DataFrame(state), pd.DataFrame(forcing)
+                )
+        return snowpack.call_args.kwargs, out
+
+    def test_k_profile(self):
+        from modules.SNOWPACK2SMRT import k_profile
+
+        gsz = np.array([0.5, 1.5, 2.0, 2.5])
+        sph = np.array([0.8, 0.2, 0.1, 0.9])
+        k = k_profile(gsz, sph)
+        np.testing.assert_allclose(k, [0.630, 0.934, 1.202, 0.630], atol=1e-3)
+        np.testing.assert_allclose(k_profile(gsz, sph, 0.8), 0.8 * k)
+
+    def test_limit_grains(self):
+        import constants as cnt
+        from modules.SNOWPACK2SMRT import limit_grains
+
+        radius = np.array([8e-4, 8e-4, 1e-4])  # angular, rounded, small
+        sph = np.array([0.0, 0.9, 0.0])
+        np.testing.assert_array_equal(limit_grains(radius, sph), radius)
+        with mock.patch.object(cnt, "ssa_min_hoar", 11):
+            limited = limit_grains(radius, sph)
+        np.testing.assert_allclose(
+            limited, [3 / (917 * 11), 8e-4, 1e-4], rtol=1e-3
+        )
+
+    def test_order_of_the_layers(self):
+        """SMRT gets all the variables from top to bottom."""
+        import constants as cnt
+
+        rho = np.array([150.0, 350.0, 300.0])
+        radius = np.array([1e-4, 2e-4, 8e-4])
+        limited = np.array([1e-4, 2e-4, 3 / (917 * 11)])
+        k_hoar = np.array([0.63, 0.63, 1.244])
+        for k_layers, ssa, k, grains in (
+            (False, None, 0.5, radius), (False, 11, 0.5, limited),
+            (True, None, 0.8 * k_hoar, radius),
+            (True, 11, 0.8 * k_hoar, limited),
+        ):
+            forcing = {"k_factor": [0.8]} if k_layers else {"k": [0.5]}
+            with mock.patch.object(cnt, "ssa_min_hoar", ssa):
+                layers, out = self.run_smrt(forcing, SMRT_k_layers=k_layers)
+            np.testing.assert_allclose(layers["thickness"], [0.2, 0.3, 0.1])
+            np.testing.assert_allclose(layers["density"], rho)
+            np.testing.assert_allclose(
+                layers["temperature"], [262.0, 266.0, 270.0]
+            )
+            np.testing.assert_allclose(
+                layers["corr_length"],
+                k * 4 / 3 * (1 - rho / 917) * grains, rtol=5e-3
+            )
+            # no layer columns in the final state
+            self.assertEqual(
+                list(out), ["snd", "SWE", "36V_i55", "36H_i55"]
+            )
+            self.assertTrue(np.isfinite(out.to_numpy()).all())
+
+    def test_checks(self):
+        k, factor = ["Ta", "k"], ["Ta", "k_factor"]
+        for model, k_layers, variables, error in (
+            ("SNOWPACK", True, k, "use k_factor instead"),
+            ("SNOWPACK", False, factor, "needs SMRT_k_layers"),
+            ("FSM2", False, factor, "needs SMRT_k_layers"),
+            ("FSM2mem", True, k, "only available with SNOWPACK"),
+        ):
+            with config(numerical_model=model, run_smrt=True,
+                        SMRT_k_layers=k_layers,
+                        vars_to_perturbate=variables):
+                with self.assertRaisesRegex(Exception, error):
+                    ifn.pre_cheks()
+        for k_layers, variables in ((True, factor), (False, k)):
+            with config(numerical_model="SNOWPACK", run_smrt=True,
+                        SMRT_k_layers=k_layers,
+                        vars_to_perturbate=variables):
+                ifn.pre_cheks()
+
+    def test_perturbed_parameter(self):
+        """k_factor from constants.py or the forcing files, and perturbed."""
+        import constants as cnt
+        import modules.snowpack_tools as snp
+
+        folder = tempfile.mkdtemp()
+        values = {"SW": 100, "LW": 300, "PRECC": 0, "TEMP": 270, "RH": 80,
+                  "UA": 2, "PRESS": 80000, "kf": 0.9}
+        with nc.Dataset(os.path.join(folder, "forcing.nc"), "w") as ds:
+            ds.createDimension("time", 24)
+            ds.createDimension("northing", 1)
+            ds.createDimension("easting", 1)
+            for name, value in values.items():
+                ds.createVariable(
+                    name, "f4", ("time", "northing", "easting")
+                )[:] = value
+        try:
+            with config(nc_forcing_path=folder, intermediate_path=folder,
+                        date_ini="2019-01-01 00:00",
+                        date_end="2019-01-01 23:00",
+                        numerical_model="SNOWPACK", run_smrt=True,
+                        save_int_forcing=False, restart_forcing=False,
+                        vars_to_perturbate=["k_factor"],
+                        perturbation_strategy=["logitnormal_mult"]):
+                with config(SMRT_k_layers=False):
+                    self.assertEqual(snp.forcing_table(0, 0)["k"][0], cnt.k)
+                with config(SMRT_k_layers=True, param_var_names={}):
+                    forcing = snp.forcing_table(0, 0)
+                    self.assertNotIn("k", forcing)
+                    self.assertEqual(forcing["k_factor"][0], cnt.k_factor)
+                with config(SMRT_k_layers=True,
+                            param_var_names={"k_factor_var_name": "kf"}):
+                    forcing = snp.forcing_table(0, 0)
+                    np.testing.assert_allclose(forcing["k_factor"], 0.9)
+                    self.assertEqual(met.check_perturbation_strategies(), [])
+                    member, noise = met.perturb_parameters(forcing)
+                np.testing.assert_allclose(
+                    member["k_factor"], 0.9 * noise["k_factor"], rtol=1e-6
+                )
+                self.assertTrue(0.5 < noise["k_factor"][0] < 1.5)
+        finally:
+            shutil.rmtree(folder)
+
+
 class TestPool(unittest.TestCase):
     """Parallel runs of cells (internal_fns.safe_pool / pool_wrap)."""
 
@@ -778,7 +932,8 @@ class TestForcingCopies(unittest.TestCase):
                 self.assertEqual(
                     ifn.read_intermediate_forcing(cell, 0)["Ta"][0], 1.0
                 )
-                for changed in ({"SOIL_T0": 270.0}, {"run_smrt": True}):
+                for changed in ({"SOIL_T0": 270.0}, {"run_smrt": True},
+                                {"SMRT_k_layers": True}):
                     with config(**changed):
                         with self.assertWarns(UserWarning):
                             self.assertIsNone(
