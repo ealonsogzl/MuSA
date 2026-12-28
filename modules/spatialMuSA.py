@@ -1534,16 +1534,22 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
     except np.linalg.LinAlgError as ex:
         # Numerical failure also without localisation: the cell keeps the
-        # prior. Other errors (bugs, unreadable files) stop the run instead
-        # of leaving the prior silently
+        # parameters of the previous iteration (the prior in the first one).
+        # Other errors (bugs, unreadable files) stop the run instead of
+        # leaving the prior silently
         print(
             "({ex}) Cell not updated: {lat}:lat_idx, {lon}:lon_idx".format(
                 lat=lat_idx, lon=lon_idx, ex=ex
             )
         )
 
-        save_space_flag = False
-        Ensemble.iter_update(create=False)
+        if j == 0:
+            save_space_flag = False
+            Ensemble.iter_update(create=False)
+        else:
+            # run them again: save_space only left the observed dates
+            save_space_flag = True
+            updated_pars = flt.transform_space(prior, "from_normal")
 
     # Run the members with the updated parameters out of the try: if the
     # model fails, the ensemble is left half updated (results with NaN or a

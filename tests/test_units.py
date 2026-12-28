@@ -215,14 +215,18 @@ class TestSpatialWindows(unittest.TestCase):
 class TestSpatialAssim(unittest.TestCase):
     """Which errors of the update leave the prior of the cell."""
 
-    def assim(self, ens_klm=None, neig_error=None):
-        """spatial_assim of cell (3, 3), first iteration; the ensemble."""
+    def assim(self, ens_klm=None, neig_error=None, j=0):
+        """spatial_assim of cell (3, 3), iteration j; the ensemble."""
         members = 3
         ensemble = mock.MagicMock()
         ensemble.observations = np.array([0.5, np.nan])
         ensemble.members = members
         ensemble.noise = [
             {var: np.ones(4) for var in ifn.cfg.vars_to_perturbate}
+            for _ in range(members)
+        ]
+        ensemble.noise_iter = [
+            {var: np.full(4, 2.0) for var in ifn.cfg.vars_to_perturbate}
             for _ in range(members)
         ]
         neig = (np.array([0.4]), np.ones((1, members)), np.array([0.01]),
@@ -246,7 +250,7 @@ class TestSpatialAssim(unittest.TestCase):
                 spM.flt, "ens_klm", side_effect=ens_klm,
                 return_value=updated))
             patch(contextlib.redirect_stdout(io.StringIO()))
-            spM.spatial_assim(3, 3, 0, 0)
+            spM.spatial_assim(3, 3, 0, j)
         return ensemble
 
     def test_bug_stops(self):
@@ -265,6 +269,11 @@ class TestSpatialAssim(unittest.TestCase):
         self.assertTrue(ensemble.iter_update.call_args.kwargs["create"])
         ensemble = self.assim(ens_klm=[fail, fail])
         ensemble.iter_update.assert_called_once_with(create=False)
+        # later iterations: the parameters of the previous one, run again
+        ensemble = self.assim(ens_klm=[fail, fail], j=1)
+        ensemble.iter_update.assert_called_once()
+        _, parameters = ensemble.iter_update.call_args.args
+        np.testing.assert_array_equal(parameters, updated * 2)
 
 
 class TestSpatialWait(unittest.TestCase):
