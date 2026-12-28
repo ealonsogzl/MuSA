@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 import warnings
+import zipfile
 from unittest import mock
 
 import netCDF4 as nc
@@ -1296,6 +1297,76 @@ class TestForcingCopies(unittest.TestCase):
                     self.assertIsNone(ifn.read_intermediate_forcing(cell, 0))
         finally:
             shutil.rmtree(folder)
+
+
+class TestERA5(unittest.TestCase):
+    """helpers/ERA5_to_MuSA with a file as those of the CDS (no download)."""
+
+    # one hour, with values out of limits (numerical noise of ERA5-Land)
+    values = {"t2m": 271.0, "d2m": 272.0, "ssrd": -36.0, "strd": 3.6e5,
+              "tp": -1e-8, "u10": 3.0, "v10": 4.0, "sp": 9e4}
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("era5", os.path.join(
+            helpers.REPO, "helpers", "ERA5_to_MuSA", "myfuns.py"))
+        self.era5 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.era5)
+
+    def retrieve(self, dataset, request, target):
+        self.request = request
+        folder = os.path.dirname(target)
+        with zipfile.ZipFile(target, "w") as files:
+            for names in (("t2m", "d2m", "sp", "tp"),
+                          ("u10", "v10", "ssrd", "strd")):
+                path = os.path.join(folder, names[0] + ".nc")
+                with nc.Dataset(path, "w") as ds:
+                    ds.createDimension("valid_time", 48)
+                    time = ds.createVariable("valid_time", "i8", "valid_time")
+                    time.units = "hours since 2015-06-10"
+                    time[:] = np.arange(48)
+                    for name in names:
+                        ds.createVariable(name, "f4", "valid_time")[
+                            :] = self.values[name]
+                files.write(path, names[0] + ".nc")
+
+    def test_download(self):
+        df = self.era5.fromCDS_to_df(self, 100.2, 64.3,
+                                     "2015-06-10", "2015-06-12")
+        # f_date is exclusive
+        self.assertEqual(self.request["date"], ["2015-06-10/2015-06-11"])
+        self.assertEqual(len(df), 48)
+        new = self.era5.format_forz(df)
+        for name, value in (("SW_flux", 0), ("LW_flux", 100), ("PRECC", 0),
+                            ("RH", 100), ("Wind", 5), ("2m_temperature", 271),
+                            ("surface_pressure", 9e4)):
+            np.testing.assert_allclose(new[name], value, err_msg=name)
+
+    def test_points(self):
+        """Several points: (time, lat, lon), the order that MuSA reads."""
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "forcing.nc")
+        lon, lat = [100.2, 100.4], [64.3, 64.5]
+        days = "2015-06-10", "2015-06-12"
+        try:
+            self.era5.init_netcdf(path, lon, lat, *days)
+            for n, temp in enumerate((271, 280)):
+                with mock.patch.dict(self.values, t2m=temp):
+                    df = self.era5.fromCDS_to_df(self, lon[n], lat[n], *days)
+                self.era5.store_era_nc(path, self.era5.format_forz(df), n)
+            with nc.Dataset(path) as ds:
+                for name in ("SW", "LW", "PRECC", "PRESS", "RH", "TEMP", "UA"):
+                    self.assertEqual(ds.variables[name].dimensions,
+                                     ("time", "lat", "lon"))
+                    self.assertEqual(ds.variables[name].shape, (48, 1, 2))
+                np.testing.assert_allclose(
+                    ds.variables["TEMP"][:], [[[271, 280]]] * 48)
+        finally:
+            shutil.rmtree(folder)
+
+    def test_hours_without_data(self):
+        with self.assertRaisesRegex(Exception, "not have all the hours"):
+            self.era5.fromCDS_to_df(self, 100.2, 64.3,
+                                    "2015-06-10", "2015-06-13")
 
 
 class TestResults(unittest.TestCase):
