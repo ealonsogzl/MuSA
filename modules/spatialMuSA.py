@@ -816,14 +816,25 @@ def n_prior_maps(ini_DA_window):
     return len(ini_DA_window) if new_prior_each_window() else 1
 
 
-def prepare_forcing(lat_idx, lon_idx, step):
-
-    dates_obs = ifn.get_dates_obs()
-    observations, errors = ifn.obs_array(dates_obs, lat_idx, lon_idx)
-    time_dict = ifn.simulation_steps(observations, dates_obs)
+def prepare_forcing(lat_idx, lon_idx, ini_DA_window, step):
+    """
+    Forcing of a cell (whole simulation), and timesteps, observations and
+    errors of the DA window step.
+    """
+    date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
+    date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
+    del_t = ifn.generate_dates(date_ini, date_end)
+    start, end = np.append(ini_DA_window, len(del_t))[step : step + 2]
+    observations, errors = ifn.obs_array(
+        ifn.get_dates_obs(),
+        lat_idx,
+        lon_idx,
+        window=(del_t[start], del_t[end - 1]),
+    )
     main_forcing = model.forcing_table(lat_idx, lon_idx, step)
 
-    return main_forcing, time_dict, observations, errors
+    window = slice(start, end)
+    return main_forcing, window, observations[window], errors[window]
 
 
 def get_idrow_from_cor(lat_idx, lon_idx):
@@ -1158,27 +1169,10 @@ def create_ensemble_cell(
         in_mem = cfg.spatial_in_mem
     real_time_restart = cfg.real_time_restart
 
-    main_forcing, time_dict, observations, errors = prepare_forcing(
-        lat_idx, lon_idx, step
+    main_forcing, window, observations_sbst, error_sbst = prepare_forcing(
+        lat_idx, lon_idx, ini_DA_window, step
     )
-    # subset forcing and observations
-    # subset forcing, errors and observations
-    observations_sbst = observations[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ]
-    error_sbst = errors[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ]
-
-    forcing_sbst = main_forcing[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ].copy()
+    forcing_sbst = main_forcing[window].copy()
 
     obs_flag = ~np.isnan(observations_sbst).all()
 

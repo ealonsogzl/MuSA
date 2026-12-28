@@ -9,6 +9,7 @@ Author: Esteban Alonso González - alonsoe@ipe.csic.es
 
 from concurrent.futures import ProcessPoolExecutor, TimeoutError
 from concurrent.futures.process import BrokenProcessPool
+from functools import lru_cache
 import glob
 import os
 import sys
@@ -733,8 +734,19 @@ def check_obs_times():
         )
 
 
-def obs_array(dates_obs, lat_idx, lon_idx):
+@lru_cache(maxsize=None)
+def _n_obs_dates(ncfile, name):
+    """Number of dates of an observation file."""
+    with nc.Dataset(ncfile) as ds:
+        return len(ds.variables[name]) if name in ds.variables else 0
 
+
+def obs_array(dates_obs, lat_idx, lon_idx, window=None):
+    """
+    Observations of a cell and their errors in every timestep. With window
+    (first and last date) only the files with dates in it are read, and the
+    other dates are NaN.
+    """
     nc_obs_path = cfg.nc_obs_path
     mask_file = cfg.nc_maks_path
     obs_var_names = cfg.obs_var_names
@@ -776,7 +788,20 @@ def obs_array(dates_obs, lat_idx, lon_idx):
         error_storage = {err_var: [] for err_var in cfg.obs_error_var_names}
 
     # every file is read once
+    n_read = 0
     for ncfile in files:
+
+        if window is not None:
+            n = _n_obs_dates(ncfile, obs_var_names[0])
+            dates = dates_obs[n_read:n_read + n]
+            n_read += n
+            if n and not any(window[0] <= d <= window[1] for d in dates):
+                for var in obs_var_names:
+                    obs_storage[var].append(np.full(n, np.nan))
+                if r_cov == "dynamic_error":
+                    for err_var in cfg.obs_error_var_names:
+                        error_storage[err_var].append(np.full(n, np.nan))
+                continue
 
         with nc.Dataset(ncfile) as ds:
 

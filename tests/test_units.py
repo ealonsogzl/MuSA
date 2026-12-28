@@ -595,6 +595,18 @@ class TestChecks(unittest.TestCase):
         finally:
             shutil.rmtree(folder)
 
+    def test_observations_of_a_window(self):
+        """obs_array with a window: the same, only the files in it."""
+        dates_obs = ifn.get_dates_obs()
+        obs, errors = ifn.obs_array(dates_obs, 1, 1)
+        first, last = dates_obs[2], dates_obs[5]
+        times = dates(ifn.cfg.date_ini, ifn.cfg.date_end)
+        inside = (times >= first) & (times <= last)
+        obs_w, errors_w = ifn.obs_array(dates_obs, 1, 1, (first, last))
+        np.testing.assert_array_equal(obs_w, np.where(inside, obs, np.nan))
+        np.testing.assert_array_equal(errors_w[inside], errors[inside])
+        self.assertTrue(np.isfinite(obs_w).any())
+
     def test_point_out_of_the_grid(self):
         with config(aws_lat=0, aws_lon=0):
             with self.assertRaisesRegex(Exception, "out of the forcing grid"):
