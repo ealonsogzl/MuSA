@@ -675,6 +675,27 @@ class TestModels(unittest.TestCase):
             with config(numerical_model=name):
                 self.assertEqual(models.import_model().__name__, module)
 
+    def test_snowpack_soil_full_of_ice(self):
+        """A soil layer without air stops SNOWPACK: leave a bit of air."""
+        import modules.snowpack_tools as st
+
+        dump = [
+            "[HEADER]\n",
+            "fields = timestamp Layer_Thick T Vol_Frac_I Vol_Frac_W"
+            " Vol_Frac_V Vol_Frac_S Rho_S\n",
+            "[DATA]\n",
+            "2018-09-01T00:00:00 0.2 272.1 0.264513 0 0.144187 0.5913 2650\n",
+            "2018-09-01T00:00:00 0.1 271.9 0.408700 0 0.000000 0.5913 2650\n",
+            "2018-11-30T17:15:00 0.02 271.6 1.000000 0.0 0.000000 0.0 0.0\n",
+        ]
+        new = st.air_in_frozen_soil(dump)
+        # only the soil layer without air changes, its volume is still 1
+        self.assertEqual([a == b for a, b in zip(new, dump)],
+                         [True, True, True, True, False, True])
+        ice, water, air, soil = map(float, new[4].split()[3:7])
+        self.assertGreater(air, 0)
+        self.assertAlmostEqual(ice + water + air + soil, 1, 6)
+
     def test_unknown_model(self):
         with config(numerical_model="XYZ"):
             with self.assertRaisesRegex(Exception, "Model not implemented"):

@@ -1146,7 +1146,28 @@ def write_dump(dump, wd_path):
 
     with open(file_name, "w") as f:
 
-        f.writelines(dump)
+        f.writelines(air_in_frozen_soil(dump))
+
+
+def air_in_frozen_soil(dump):
+    """
+    Lines of a restart (.sno) file with a bit of air (1e-5) in the soil layers
+    full of ice. SNOWPACK writes them with Vol_Frac_V = 0, but it cannot start
+    from them: the thermal conductivity of the soil is NaN and it stops.
+    """
+    lines = list(dump)
+    fields = next(x for x in lines if x.startswith("fields")).split("=")[1]
+    ice, air, soil = (
+        fields.split().index("Vol_Frac_" + x) for x in ("I", "V", "S")
+    )
+    first = [x.strip() for x in lines].index("[DATA]") + 1
+    for i, line in enumerate(lines[first:], first):
+        layer = line.split()
+        if layer and float(layer[soil]) > 0 and float(layer[air]) == 0:
+            layer[ice] = "{:.6f}".format(float(layer[ice]) - 1e-5)
+            layer[air] = "0.000010"
+            lines[i] = " ".join(layer) + "\n"
+    return lines
 
 
 def get_last_date_smet(filename):
