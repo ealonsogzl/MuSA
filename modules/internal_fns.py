@@ -797,13 +797,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
             for var in obs_var_names:
 
                 values = ds.variables[var][:, lat_idx, lon_idx]
-
-                if np.ma.is_masked(values):
-                    values = values.filled(np.nan)
-                else:
-                    values = np.ma.getdata(values)
-
-                obs_storage[var].append(np.asarray(values))
+                obs_storage[var].append(fill_nan(values))
 
             # dynamic errors
             if r_cov == "dynamic_error":
@@ -811,13 +805,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
                 for err_var in cfg.obs_error_var_names:
 
                     values = ds.variables[err_var][:, lat_idx, lon_idx]
-
-                    if np.ma.is_masked(values):
-                        values = values.filled(np.nan)
-                    else:
-                        values = np.ma.getdata(values)
-
-                    error_storage[err_var].append(np.asarray(values))
+                    error_storage[err_var].append(fill_nan(values))
 
     # final matrices
     for cont, obs_var in enumerate(obs_var_names):

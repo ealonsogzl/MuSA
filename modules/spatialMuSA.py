@@ -183,7 +183,7 @@ def get_topo_arr():
     dem = nc.Dataset(dem)
 
     dem_arr = dem.variables[nc_dem_varname][:]
-    dem_arr = dem_arr.filled(np.nan)  # from numpy.ma to numpy
+    dem_arr = ifn.fill_nan(dem_arr)  # from numpy.ma to numpy
     dem_arr = fill_nan_arr(dem_arr)
 
     # Grid spacing

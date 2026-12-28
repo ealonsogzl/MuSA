@@ -517,6 +517,26 @@ class TestChecks(unittest.TestCase):
         finally:
             shutil.rmtree(folder)
 
+    def test_integer_observations(self):
+        """Integer observations with missing values (_FillValue)."""
+        folder = tempfile.mkdtemp()
+        try:
+            for n, value in enumerate((3, -99)):
+                path = os.path.join(folder, "obs_{}.nc".format(n))
+                with nc.Dataset(path, "w") as ds:
+                    for dim in ("time", "y", "x"):
+                        ds.createDimension(dim, 1)
+                    ds.createVariable("obs", "i2", ("time", "y", "x"),
+                                      fill_value=-99)[:] = value
+            with config(nc_obs_path=folder, obs_var_names=["obs"],
+                        nc_maks_path=None, r_cov=[0.04]):
+                obs, _ = ifn.obs_array(
+                    [dt.datetime(2019, 2, 1), dt.datetime(2019, 3, 1)], 0, 0
+                )
+            self.assertEqual(obs[~np.isnan(obs)].tolist(), [3])
+        finally:
+            shutil.rmtree(folder)
+
     def test_point_out_of_the_grid(self):
         with config(aws_lat=0, aws_lon=0):
             with self.assertRaisesRegex(Exception, "out of the forcing grid"):
