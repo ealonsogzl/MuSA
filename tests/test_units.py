@@ -117,7 +117,7 @@ class TestWindows(unittest.TestCase):
 
     def test_daw_without_observations(self):
         """With da_DAW, a window without observations joins the next one."""
-        with config(da_algorithm="PBS", da_DAW=720, load_prev_run=False,
+        with config(da_algorithm="PF", da_DAW=720, load_prev_run=False,
                     date_ini="2018-09-01 00:00",
                     date_end="2020-08-30 23:00"):
             del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
@@ -133,12 +133,23 @@ class TestWindows(unittest.TestCase):
         n = 17520
         for daw, expected in ((n // 2, [0, n // 2 - 1, n]),
                               (n // 2 + 1, [0, n]), (n + 1, [0, n])):
-            with config(da_algorithm="PBS", da_DAW=daw, load_prev_run=False,
+            with config(da_algorithm="PF", da_DAW=daw, load_prev_run=False,
                         date_ini="2018-09-01 00:00",
                         date_end="2020-08-30 23:00"):
                 del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
                 steps = ifn.simulation_steps(np.ones(n), del_t[[100, 5000]])
             self.assertEqual(list(steps["Assimilation_steps"]), expected)
+
+    def test_daw_only_with_filters(self):
+        for algorithm in ("PF", "EnKF", "IEnKF", "deterministic_OL"):
+            with config(da_algorithm=algorithm, da_DAW=720):
+                ifn.pre_cheks()
+        for algorithm in ("PBS", "ProPBS", "AdaPBS", "PIES", "ES", "IES",
+                          "IES-MCMC", "IES-MCMC_AI"):
+            with config(da_algorithm=algorithm, da_DAW=720,
+                        resampling_algorithm="systematic_resample"):
+                with self.assertRaisesRegex(Exception, "only for the filters"):
+                    ifn.pre_cheks()
 
     def test_three_hours(self):
         w = self.windows(date_ini="2018-09-01 00:00",
@@ -179,7 +190,7 @@ class TestSpatialWindows(unittest.TestCase):
 
     def test_daw_windows(self):
         with config(implementation="Spatial_propagation", da_DAW=720,
-                    da_algorithm="IES", load_prev_run=False):
+                    da_algorithm="EnKF", load_prev_run=False):
             starts = list(spM.domain_steps())
             self.assertEqual(spM.n_prior_maps(starts), 1)
         obs = np.searchsorted(self.del_t, self.dates_obs)

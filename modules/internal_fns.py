@@ -82,6 +82,17 @@ def pre_cheks():
             "another resampling_algorithm and redraw_prior = True"
         )
 
+    if cfg.da_DAW is not None and cfg.da_algorithm not in (
+        "PF",
+        "EnKF",
+        "IEnKF",
+        "deterministic_OL",
+    ):
+        raise Exception(
+            "da_DAW is only for the filters (PF, EnKF and IEnKF), {} always "
+            "uses the whole season: set da_DAW = None".format(cfg.da_algorithm)
+        )
+
     if cfg.load_prev_run and cfg.implementation == "Spatial_propagation":
         raise Exception(
             "Disable Spatial_propagation if load_prev_run is "

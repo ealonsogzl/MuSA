@@ -198,20 +198,16 @@ def cell_assimilation(lat_idx, lon_idx):
         if cfg.da_algorithm in ["PF", "PBS"]:
             Ensemble.resample(step_results["resampled_particles"])
         # Optionally, creating new parameters per season (after resampling)
-        if (
-            cfg.da_algorithm
-            in [
-                "PBS",
-                "ProPBS",
-                "AdaPBS",
-                "ES",
-                "IES",
-                "PIES",
-                "IES-MCMC",
-                "IES-MCMC_AI",
-            ]
-            and cfg.da_DAW is None
-        ):
+        if cfg.da_algorithm in [
+            "PBS",
+            "ProPBS",
+            "AdaPBS",
+            "ES",
+            "IES",
+            "PIES",
+            "IES-MCMC",
+            "IES-MCMC_AI",
+        ]:
             Ensemble.season_rejuvenation()
 
     # Store OL

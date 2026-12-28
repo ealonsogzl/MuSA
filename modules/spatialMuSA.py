@@ -765,8 +765,8 @@ def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr):
 def domain_steps():
     """
     First timestep of each DA window, shared by all the cells: the seasons
-    (ES, IES), one window per date of dates_obs (EnKF, IEnKF) or da_DAW
-    timesteps (windows without observations in the domain join the next
+    (ES, IES), or one window per date of dates_obs or per da_DAW timesteps
+    (EnKF, IEnKF; windows without observations in the domain join the next
     one). The same windows as ifn.simulation_steps gives to every cell.
     """
     date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
@@ -783,12 +783,11 @@ def domain_steps():
 
 def new_prior_each_window():
     """
-    ES/IES draw new prior parameters (maps) in every season; EnKF/IEnKF,
-    and every algorithm with da_DAW (as in point_scale and distributed),
-    only in the first window, and then go on with the posterior of the
-    previous window.
+    ES/IES draw new prior parameters (maps) in every season; EnKF/IEnKF only
+    in the first window, and then go on with the posterior of the previous
+    window.
     """
-    return cfg.da_algorithm in ("ES", "IES") and cfg.da_DAW is None
+    return cfg.da_algorithm in ("ES", "IES")
 
 
 def n_prior_maps(ini_DA_window):
