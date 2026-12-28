@@ -451,5 +451,6 @@ SMRT_soil = {
 # std will be exported. Otherwise, only the mean and std.
 write_stat_full = False
 
-# if True, the output are averaged at daily time step.
+# if True, the statistics of the ensembles are averaged at daily time step
+# (OL_Sim and DA_Results are not)
 write_stat_daily = False

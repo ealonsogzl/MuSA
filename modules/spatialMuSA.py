@@ -41,6 +41,7 @@ import constants as cnt
 import modules.filters as flt
 from modules.mds import landmark_MDS
 from modules.internal_class import SnowEnsemble
+from modules.cell_assim import mean_daily
 
 from modules.models import import_model
 
@@ -1696,6 +1697,11 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         res.storeOL(OL_Sim, Ensemble, Ensemble.observations, time_dict, step)
     except NameError:
         pass
+
+    if cfg.write_stat_daily:
+        poste_stat = {
+            key: mean_daily(poste_stat[key]) for key in stat_name_list
+        }
 
     # Write results
     cell_data = {

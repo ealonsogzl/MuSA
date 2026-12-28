@@ -1133,6 +1133,7 @@ class TestResults(unittest.TestCase):
             with config(implementation="Spatial_propagation",
                         da_algorithm="IES", da_DAW=None, max_iterations=1,
                         output_path=folder, spatial_in_mem=False,
+                        write_stat_daily=True,
                         vars_to_perturbate=list(strategies),
                         perturbation_strategy=list(strategies.values())):
                 starts = list(spM.domain_steps())
@@ -1161,6 +1162,7 @@ class TestResults(unittest.TestCase):
                     ), ensemble)
                 spM.collect_results(0, 0)
                 da = ifn.io_read(os.path.join(folder, "cell_0_0.pkl.blp"))
+            self.assertEqual(len(da["mean_Post"]), n_steps // 24)
             da = da["DA_Results"].iloc[starts]
             for i, var in enumerate(strategies):
                 np.testing.assert_allclose(
