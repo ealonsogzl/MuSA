@@ -1228,13 +1228,8 @@ def implement_assimilation(Ensemble, step):
                         )
                     break
 
-                resampled_particles = resampled_indexes(wgth)
-                Ensemble.resample(resampled_particles, do_res=j != 0)
-
-                # resampled parameters of this proposal (normal space). Not
-                # get_parameters: resample does not resample noise_iter
-                # (the proposal of the iterations j > 0) for ProPBS
-                thetaprop = proposal[:, resampled_particles]
+                # resampled parameters of this proposal (normal space)
+                thetaprop = proposal[:, systematic_resample(wgth)]
                 diversity = Neff / Ensemble.members
                 # Calculate the mean vector of the proposed parameter ensemble
                 thetapropm = np.mean(thetaprop, axis=1)
@@ -1403,7 +1398,6 @@ def implement_assimilation(Ensemble, step):
         if np.isnan(Ensemble.observations).all():
 
             Ensemble.iter_update(create=False)
-            Result["resampled_particles"] = np.arange(Ensemble.members)
             pass
 
         else:
@@ -1448,9 +1442,6 @@ def implement_assimilation(Ensemble, step):
                 Ensemble.lowNeff = False
 
             Ensemble.wgth = wgth
-
-            resampled_particles = resampled_indexes(wgth)
-            Result["resampled_particles"] = resampled_particles
 
     elif da_algorithm in ["IES-MCMC"]:
         if np.isnan(Ensemble.observations).all():

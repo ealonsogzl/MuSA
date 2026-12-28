@@ -63,13 +63,18 @@ def pre_cheks():
         )
 
     if (
-        cfg.da_algorithm == "ProPBS"
-        and cfg.resampling_algorithm == "no_resampling"
+        cfg.resampling_algorithm != "no_resampling"
+        and cfg.da_algorithm not in ("PF", "PBS", "deterministic_OL")
     ):
         raise Exception(
-            "ProPBS makes each proposal from the resampled particles: with "
-            'resampling_algorithm = "no_resampling" it does not get closer '
-            'to the posterior. Use another one (e.g. "systematic_resample")'
+            "resampling_algorithm is only for PF and PBS: set it to "
+            '"no_resampling" with ' + cfg.da_algorithm
+        )
+
+    if cfg.redraw_prior and any(cfg.DAW_rejuvenation):
+        raise Exception(
+            "Choose between redraw_prior (new parameters from the posterior "
+            "of the previous window) and DAW_rejuvenation (from the prior)"
         )
 
     if (
@@ -79,18 +84,21 @@ def pre_cheks():
         print(
             'PF with resampling_algorithm = "no_resampling": the observations '
             "do not change the next DA windows. To run it as a filter use "
-            "another resampling_algorithm and redraw_prior = True"
+            "another resampling_algorithm, with DAW_rejuvenation or "
+            "redraw_prior (otherwise the parameters collapse)"
         )
 
-    if cfg.da_DAW is not None and cfg.da_algorithm not in (
+    if cfg.filter_DAW is not None and cfg.da_algorithm not in (
         "PF",
         "EnKF",
         "IEnKF",
         "deterministic_OL",
     ):
         raise Exception(
-            "da_DAW is only for the filters (PF, EnKF and IEnKF), {} always "
-            "uses the whole season: set da_DAW = None".format(cfg.da_algorithm)
+            "filter_DAW is only for the filters (PF, EnKF and IEnKF), {} "
+            "always uses the whole season: set filter_DAW = None".format(
+                cfg.da_algorithm
+            )
         )
 
     if cfg.load_prev_run and cfg.implementation == "Spatial_propagation":
@@ -176,9 +184,9 @@ def pre_cheks():
             "also the DA_Results columns of the errors)"
         )
 
-    if len(cfg.season_rejuvenation) != len(cfg.vars_to_perturbate):
+    if len(cfg.DAW_rejuvenation) != len(cfg.vars_to_perturbate):
         raise Exception(
-            "season_rejuvenation needs one value per vars_to_perturbate"
+            "DAW_rejuvenation needs one value per vars_to_perturbate"
         )
 
     if cfg.implementation == "Spatial_propagation" and len(cfg.c) not in (
@@ -1538,11 +1546,11 @@ def simulation_steps(observations, dates_obs):
     if cfg.load_prev_run:
         assimilation_steps = 0
 
-    elif cfg.da_DAW is not None:
+    elif cfg.filter_DAW is not None:
         assimilation_steps = np.arange(
-            cfg.da_DAW - 1,
+            cfg.filter_DAW - 1,
             len(del_t),
-            cfg.da_DAW,
+            cfg.filter_DAW,
         )[:-1]
 
         # Keep only the ends of windows with observations: a window without
@@ -1550,12 +1558,12 @@ def simulation_steps(observations, dates_obs):
         has_observations = np.array(
             [
                 np.any(
-                    (window_obs_idx >= step - cfg.da_DAW)
+                    (window_obs_idx >= step - cfg.filter_DAW)
                     & (window_obs_idx < step)
                 )
                 for step in assimilation_steps
             ],
-            dtype=bool,  # also if empty (da_DAW > half of the period)
+            dtype=bool,  # also if empty (filter_DAW > half of the period)
         )
 
         assimilation_steps = assimilation_steps[has_observations]

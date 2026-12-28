@@ -463,7 +463,7 @@ def perturb_parameters(
         var_tmp = vars_to_perturbate[idv]
         strategy_tmp = perturbation_strategy[idv]
 
-        if readGSC:
+        if readGSC and (noise is None or cfg.DAW_rejuvenation[idv]):
             # import here spatialMuSA to avoid circular import
             import modules.spatialMuSA as spM
             parameter = spM.read_parameter(
@@ -471,7 +471,7 @@ def perturb_parameters(
             )
             noise_coef = np.repeat(parameter, n_steps)
 
-        elif update:
+        elif noise is not None:
             noise_coef = noise[idv]
             noise_coef = np.repeat(noise_coef, n_steps)
         else:

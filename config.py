@@ -67,11 +67,11 @@ da_algorithm = "PBS"
 # otherwise the number of time steps chosen by the user. The smoothers always
 # use the whole season. WARNING: Highly experimental. Results may be unreliable
 # and the implementation may change.
-da_DAW = None
-redraw_prior = False  # PF and PBS only
+filter_DAW = None
+redraw_prior = False  # PF and PBS only, not with DAW_rejuvenation
 max_iterations = 4  # IEnKF, IES, IES-MCMC and AdaPBS
-# resampling_algorithm from "bootstrapping", residual_resample,
-# stratified_resample,  systematic_resample, no_resampling (not for ProPBS)
+# resampling_algorithm (PF and PBS only) from "bootstrapping",
+# residual_resample, stratified_resample, systematic_resample, no_resampling
 resampling_algorithm = "no_resampling"
 ensemble_members = 100
 Neffthrs = 0.1  # Low Neff threshold
@@ -102,8 +102,8 @@ DAord_names = ["snow_days"]
 # vars_to_perturbate from "SW", "LW", "Prec", "Ta", "RH", "Ua", "PS
 vars_to_perturbate = ["Ta", "Prec"]
 
-# In smoothers, re-draw new parameters for each season
-season_rejuvenation = [True, True]
+# Draw new parameters from the prior in each assimilation window
+DAW_rejuvenation = [True, True]
 # seed to initialise the random number generator
 seed = None
 

@@ -18,8 +18,8 @@
   "point_FSM2mem_EnKF": {
     "cells": 1,
     "error_open_loop": 3.2330785078160904,
-    "error_posterior": 0.6921043360934538,
-    "mean_posterior": 4.270845620071187,
+    "error_posterior": 0.39662182331085205,
+    "mean_posterior": 3.6116632854237274,
     "observations": 17,
     "posterior_nan": 0.0
   },

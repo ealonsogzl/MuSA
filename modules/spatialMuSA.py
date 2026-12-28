@@ -765,9 +765,10 @@ def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr):
 def domain_steps():
     """
     First timestep of each DA window, shared by all the cells: the seasons
-    (ES, IES), or one window per date of dates_obs or per da_DAW timesteps
-    (EnKF, IEnKF; windows without observations in the domain join the next
-    one). The same windows as ifn.simulation_steps gives to every cell.
+    (ES, IES), or one window per date of dates_obs or per filter_DAW
+    timesteps (EnKF, IEnKF; windows without observations in the domain join
+    the next one). The same windows as ifn.simulation_steps gives to every
+    cell.
     """
     date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
     date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
@@ -783,11 +784,11 @@ def domain_steps():
 
 def new_prior_each_window():
     """
-    ES/IES draw new prior parameters (maps) in every season; EnKF/IEnKF only
-    in the first window, and then go on with the posterior of the previous
-    window.
+    With DAW_rejuvenation there are new prior parameters (maps) in every
+    window. Otherwise only in the first one, and then they go on with the
+    posterior of the previous window.
     """
-    return cfg.da_algorithm in ("ES", "IES")
+    return any(cfg.DAW_rejuvenation)
 
 
 def n_prior_maps(ini_DA_window):
@@ -1177,7 +1178,7 @@ def create_ensemble_cell(
     # Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
 
     # With real_time_restart the first window goes on with the posterior of
-    # the previous run (as in point_scale), unless ES/IES draw new maps
+    # the previous run (as in point_scale), unless there are new maps
     if (
         step == 0 and not Ensemble.real_time_restart
     ) or new_prior_each_window():
@@ -1192,7 +1193,7 @@ def create_ensemble_cell(
             GSC_filename=GSC_filename,
         )
 
-    else:  # EnKF/IEnKF: posterior parameters and states of the last window
+    else:  # posterior parameters and states of the last window
         Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
 
     # Save space. Not possible. If save space and no local or neig obs, the

@@ -7,6 +7,7 @@ Author: Esteban Alonso González - alonsoe@ipe.csic.es
 """
 
 import config as cfg
+import constants as cnt
 import numpy as np
 import pandas as pd
 import os
@@ -295,6 +296,12 @@ class SnowEnsemble:
                         lat_idx=self.lat_idx,
                         lon_idx=self.lon_idx,
                         member=mbr,
+                        # without DAW_rejuvenation, only in the first window
+                        noise=(
+                            _last_values(self.noise_iter[mbr])
+                            if from_dump
+                            else None
+                        ),
                         readGSC=True,
                         GSC_filename=GSC_path,
                     )
@@ -387,7 +394,7 @@ class SnowEnsemble:
     def update_iter_restarts(self):
         self.out_members_iter = self.out_members_iter_temporal.copy()
 
-    def resample(self, resampled_particles, do_res=True):
+    def resample(self, resampled_particles):
 
         # Particles
         new_out = [self.out_members[x].copy() for x in resampled_particles]
@@ -397,31 +404,27 @@ class SnowEnsemble:
         new_out = [self.noise[x].copy() for x in resampled_particles]
         self.noise = new_out.copy()
 
-        if cfg.da_algorithm in ["PIES", "AdaPBS"] and do_res:
-            new_out = [self.noise_iter[x].copy() for x in resampled_particles]
-            self.noise_iter = new_out.copy()
-
-            new_out = [
-                self.out_members_iter[x].copy() for x in resampled_particles
-            ]
-            self.out_members_iter = new_out.copy()
-
-    def season_rejuvenation(self):
+    def DAW_rejuvenation(self):
+        """
+        New parameters from the prior for the next DA window. The states are
+        not changed: they go on from the (resampled) members.
+        """
+        # the parameters that create reads in the next window
+        noise = getattr(self, "noise_iter", self.noise)
         for mbr in range(self.members):
-            _, noise_tmp = met.perturb_parameters(self.forcing)
-            for cont, condition in enumerate(cfg.season_rejuvenation):
-                if condition:
-
-                    self.noise[mbr][cfg.vars_to_perturbate[cont]] = noise_tmp[
-                        cfg.vars_to_perturbate[cont]
-                    ].copy()
-
-                    try:
-                        self.noise_iter[mbr][cfg.vars_to_perturbate[cont]] = (
-                            noise_tmp[cfg.vars_to_perturbate[cont]].copy()
-                        )
-                    except AttributeError:
-                        pass
+            for var, strategy, renew in zip(
+                cfg.vars_to_perturbate,
+                cfg.perturbation_strategy,
+                cfg.DAW_rejuvenation,
+            ):
+                if renew:
+                    noise[mbr][var] = met.create_noise(
+                        strategy,
+                        len(self.forcing),
+                        cnt.mean_errors[var],
+                        cnt.sd_errors[var],
+                        var,
+                    )
 
     def create_MCMC(self, mcmc_storage, step):
 

@@ -31,6 +31,7 @@ import modules.met_tools as met  # noqa: E402
 import modules.models as models  # noqa: E402
 import modules.results as res  # noqa: E402
 import modules.spatialMuSA as spM  # noqa: E402
+from modules.internal_class import SnowEnsemble  # noqa: E402
 
 
 def dates(ini, end):
@@ -89,7 +90,7 @@ class TestWindows(unittest.TestCase):
     """Smoother windows: point/distributed and spatial must be the same."""
 
     def windows(self, **values):
-        with config(da_algorithm="IES", da_DAW=None, load_prev_run=False,
+        with config(da_algorithm="IES", filter_DAW=None, load_prev_run=False,
                     **values):
             del_t = dates(values["date_ini"], values["date_end"])
             point = ifn.simulation_steps(
@@ -116,8 +117,8 @@ class TestWindows(unittest.TestCase):
         self.assertEqual(w, [0])
 
     def test_daw_without_observations(self):
-        """With da_DAW, a window without observations joins the next one."""
-        with config(da_algorithm="PF", da_DAW=720, load_prev_run=False,
+        """filter_DAW: a window without observations joins the next one."""
+        with config(da_algorithm="PF", filter_DAW=720, load_prev_run=False,
                     date_ini="2018-09-01 00:00",
                     date_end="2020-08-30 23:00"):
             del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
@@ -133,7 +134,7 @@ class TestWindows(unittest.TestCase):
         n = 17520
         for daw, expected in ((n // 2, [0, n // 2 - 1, n]),
                               (n // 2 + 1, [0, n]), (n + 1, [0, n])):
-            with config(da_algorithm="PF", da_DAW=daw, load_prev_run=False,
+            with config(da_algorithm="PF", filter_DAW=daw, load_prev_run=False,
                         date_ini="2018-09-01 00:00",
                         date_end="2020-08-30 23:00"):
                 del_t = dates("2018-09-01 00:00", "2020-08-30 23:00")
@@ -142,12 +143,11 @@ class TestWindows(unittest.TestCase):
 
     def test_daw_only_with_filters(self):
         for algorithm in ("PF", "EnKF", "IEnKF", "deterministic_OL"):
-            with config(da_algorithm=algorithm, da_DAW=720):
+            with config(da_algorithm=algorithm, filter_DAW=720):
                 ifn.pre_cheks()
         for algorithm in ("PBS", "ProPBS", "AdaPBS", "PIES", "ES", "IES",
                           "IES-MCMC", "IES-MCMC_AI"):
-            with config(da_algorithm=algorithm, da_DAW=720,
-                        resampling_algorithm="systematic_resample"):
+            with config(da_algorithm=algorithm, filter_DAW=720):
                 with self.assertRaisesRegex(Exception, "only for the filters"):
                     ifn.pre_cheks()
 
@@ -172,15 +172,14 @@ class TestSpatialWindows(unittest.TestCase):
         self.dry = np.full(len(self.del_t), np.nan)  # cell without data
 
     def test_filter_windows(self):
-        with config(implementation="Spatial_propagation", da_DAW=None,
+        with config(implementation="Spatial_propagation", filter_DAW=None,
                     da_algorithm="EnKF", load_prev_run=False):
             starts = list(spM.domain_steps())
             cell = ifn.simulation_steps(self.dry, self.dates_obs)
             self.assertEqual(list(cell["Assimilation_steps"][:-1]), starts)
             # 1 + one per date with data (2019-05-09 has no data)
             self.assertEqual(len(starts), len(self.dates_obs))
-            self.assertEqual(spM.n_prior_maps(starts), 1)
-        with config(implementation="distributed", da_DAW=None,
+        with config(implementation="distributed", filter_DAW=None,
                     da_algorithm="EnKF", load_prev_run=False):
             # point_scale/distributed: only the observations of the cell
             cell = ifn.simulation_steps(self.dry, self.dates_obs)
@@ -189,20 +188,25 @@ class TestSpatialWindows(unittest.TestCase):
             )
 
     def test_daw_windows(self):
-        with config(implementation="Spatial_propagation", da_DAW=720,
+        with config(implementation="Spatial_propagation", filter_DAW=720,
                     da_algorithm="EnKF", load_prev_run=False):
             starts = list(spM.domain_steps())
-            self.assertEqual(spM.n_prior_maps(starts), 1)
         obs = np.searchsorted(self.del_t, self.dates_obs)
         for a, b in zip(starts[:-1], starts[1:]):
             self.assertTrue(np.any((obs >= a) & (obs < b)))
         self.assertLess(len(starts), len(self.del_t) // 720)
 
-    def test_smoother_maps(self):
-        with config(implementation="Spatial_propagation", da_DAW=None,
-                    da_algorithm="IES", load_prev_run=False):
-            starts = spM.domain_steps()
-            self.assertEqual(spM.n_prior_maps(starts), len(starts))
+    def test_prior_maps(self):
+        """One per window with DAW_rejuvenation, smoothers and filters."""
+        for algorithm in ("IES", "EnKF"):
+            with config(implementation="Spatial_propagation", filter_DAW=None,
+                        da_algorithm=algorithm, load_prev_run=False):
+                starts = spM.domain_steps()
+                for renew, maps in (([True, True], len(starts)),
+                                    ([True, False], len(starts)),
+                                    ([False, False], 1)):
+                    with config(DAW_rejuvenation=renew):
+                        self.assertEqual(spM.n_prior_maps(starts), maps)
 
     def test_empty_date(self):
         """
@@ -225,7 +229,7 @@ class TestSpatialWindows(unittest.TestCase):
             with nc.Dataset(mask, "a") as ds:
                 ds.variables["mask"][0, 0] = 0  # the masks are 0/1
             dates_obs = sorted(helpers.cfg.dates_obs + ["2019-01-15 12:00"])
-            with config(implementation="Spatial_propagation", da_DAW=None,
+            with config(implementation="Spatial_propagation", filter_DAW=None,
                         da_algorithm="EnKF", load_prev_run=False):
                 starts = list(spM.domain_steps())
                 with_data = ifn.domain_obs_dates()
@@ -978,7 +982,6 @@ class TestLinearProblem(unittest.TestCase):
             errors=np.full(n, variance), wgth=np.ones(members) / members,
             state_membres=states(prior), noise=noise(prior), out_members=[],
             iter_update=iter_update, update_iter_restarts=lambda: None,
-            resample=lambda *_, **__: None,
         )
         with config(vars_to_perturbate=names, var_to_assim=["snd"],
                     perturbation_strategy=["normal", "normal"],
@@ -1007,15 +1010,71 @@ class TestLinearProblem(unittest.TestCase):
 
     def test_propbs_collapsed_prior(self):
         """The prior collapses: ProPBS needs several proposals."""
-        for resampling in ("bootstrapping", "residual_resample",
-                           "stratified_resample", "systematic_resample"):
-            self.check("ProPBS", 0.02, resampling_algorithm=resampling)
+        self.check("ProPBS", 0.02)
 
-    def test_propbs_without_resampling(self):
-        with config(da_algorithm="ProPBS",
-                    resampling_algorithm="no_resampling"):
-            with self.assertRaisesRegex(Exception, "ProPBS makes each"):
+    def test_resampling_only_with_pf_and_pbs(self):
+        for algorithm in ("PF", "PBS", "deterministic_OL"):
+            with config(da_algorithm=algorithm,
+                        resampling_algorithm="systematic_resample"):
                 ifn.pre_cheks()
+        for algorithm in ("EnKF", "IEnKF", "ES", "IES", "PIES", "ProPBS",
+                          "AdaPBS", "IES-MCMC", "IES-MCMC_AI"):
+            with config(da_algorithm=algorithm):
+                ifn.pre_cheks()
+                with config(resampling_algorithm="systematic_resample"):
+                    with self.assertRaisesRegex(Exception, "only for PF and"):
+                        ifn.pre_cheks()
+
+
+class TestRejuvenation(unittest.TestCase):
+    """DAW_rejuvenation: parameters of the next window from the prior."""
+
+    def rejuvenate(self, algorithm, renew, members=2000):
+        """Parameters (Ta, Prec) after a window that gave 5 and 7 to all."""
+        filtering = algorithm in ("PF", "PBS")
+        with config(da_algorithm=algorithm, ensemble_members=members,
+                    vars_to_perturbate=["Ta", "Prec"],
+                    perturbation_strategy=["normal", "lognormal"],
+                    DAW_rejuvenation=renew):
+            ens = SnowEnsemble(0, 0)
+            ens.forcing = np.zeros(3)  # only its length is used
+            ens.out_members = [np.full(1, m) for m in range(members)]
+            ens.noise = [{"Ta": np.full(3, 5.0), "Prec": np.full(3, 7.0)}
+                         for _ in range(members)]
+            if filtering:
+                ens.resample(np.full(members, 3))
+            else:
+                ens.noise_iter = [dict(n) for n in ens.noise]
+            np.random.seed(0)
+            ens.DAW_rejuvenation()
+        if filtering:  # the states are still the resampled ones
+            self.assertEqual({int(x[0]) for x in ens.out_members}, {3})
+        noise = ens.noise if filtering else ens.noise_iter
+        return [np.array([n[v] for n in noise]) for v in ("Ta", "Prec")]
+
+    def test_new_parameters_from_the_prior(self):
+        mean, sd = flt.cnt.mean_errors, flt.cnt.sd_errors
+        for algorithm in ("PF", "PBS", "EnKF", "IEnKF", "IES", "AdaPBS"):
+            ta, prec = self.rejuvenate(algorithm, [True, True])
+            for x, v in ((ta, "Ta"), (np.log(prec), "Prec")):
+                self.assertEqual(np.ptp(x, axis=1).max(), 0)  # one value
+                self.assertAlmostEqual(x.mean(), mean[v], delta=0.1 * sd[v])
+                self.assertAlmostEqual(x.std(), sd[v], delta=0.1 * sd[v])
+            # only the variables with True
+            ta, prec = self.rejuvenate(algorithm, [True, False])
+            self.assertGreater(ta.std(), 0)
+            self.assertTrue((prec == 7.0).all())
+            ta, prec = self.rejuvenate(algorithm, [False, False])
+            self.assertTrue((ta == 5.0).all() and (prec == 7.0).all())
+
+    def test_not_with_redraw_prior(self):
+        with config(da_algorithm="PF", redraw_prior=True,
+                    resampling_algorithm="systematic_resample"):
+            with config(DAW_rejuvenation=[False, False]):
+                ifn.pre_cheks()
+            with config(DAW_rejuvenation=[True, False]):
+                with self.assertRaisesRegex(Exception, "Choose between"):
+                    ifn.pre_cheks()
 
 
 class TestPerturbations(unittest.TestCase):
@@ -1511,7 +1570,7 @@ class TestResults(unittest.TestCase):
         folder = tempfile.mkdtemp()
         try:
             with config(implementation="Spatial_propagation",
-                        da_algorithm="IES", da_DAW=None, max_iterations=1,
+                        da_algorithm="IES", filter_DAW=None, max_iterations=1,
                         output_path=folder, spatial_in_mem=False,
                         write_stat_daily=True,
                         vars_to_perturbate=list(strategies),
