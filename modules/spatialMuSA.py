@@ -251,8 +251,6 @@ def get_topo_arr():
 
 def calculate_coords():
 
-    mask = cfg.nc_maks_path
-
     if cfg.topo_dict_external:
         topo_dic = ifn.io_read(cfg.topo_dict_external)
     else:
@@ -261,11 +259,8 @@ def calculate_coords():
     topo_dic = {k: v.flatten() for k, v in topo_dic.items()}
     coords = np.array(list(topo_dic.values())).T
 
-    if mask:  # remove cells out of mask
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:].flatten()
-        mask.close()
-        coords = coords[mask_value == 1, :]
+    # remove cells out of mask
+    coords = coords[ifn.active_cells().ravel(), :]
 
     if cfg.dimension_reduction in ["PCA", "LMDS"] and (
         cfg.dim_num > coords.shape[1]
@@ -387,7 +382,6 @@ def _cholesky_factor(C):
 def GSC(mu, sigma, rho):
 
     N = cfg.ensemble_members
-    mask = cfg.nc_maks_path
 
     # rho = get_rho()
     n = rho.shape[0]
@@ -469,26 +463,13 @@ def GSC(mu, sigma, rho):
 
     z = np.random.normal(size=[n, N])
     x = mu + S @ z
-    n_lats, n_lons = ifn.get_dims()
 
-    if mask:  # recover original structure
+    # recover original structure (lat, lon, member), NaN out of mask
+    active = ifn.active_cells()
+    real_x = np.full(active.shape + (N,), np.nan)
+    real_x[active] = x
 
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:].flatten()
-        mask.close()
-
-        real_x = np.zeros([n_lats * n_lons, N])
-        real_x[:] = np.nan
-        id_realx = np.squeeze(np.argwhere(mask_value == 1))
-        real_x[id_realx, :] = x
-        x = real_x
-
-    # tidy matrix
-    x = x[:, :, np.newaxis]
-    x = x.reshape((n_lats, n_lons, N), order="C")
-    # x = x.reshape((n_lats, n_lons, N), order='F')
-
-    return x
+    return real_x
 
 
 def get_rho(prior_id):
@@ -842,24 +823,8 @@ def get_idrow_from_cor(lat_idx, lon_idx):
     lat_idx = np.asarray(lat_idx).ravel()
     lon_idx = np.asarray(lon_idx).ravel()
 
-    mask = cfg.nc_maks_path
-
-    n_lats, n_lons = ifn.get_dims()
-    lats = np.arange(n_lats)
-    lons = np.arange(n_lons)
-
-    # every (lat, lon) pair
-    mesh_lats, mesh_lons = np.meshgrid(lats, lons, indexing="ij")
-
-    grid = np.column_stack((mesh_lats.flatten(), mesh_lons.flatten()))
-
-    if mask:  # If mask exists, return string if masked
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:]
-        mask.close()
-        mask = mask_value.flatten()
-
-        grid = grid[mask == 1, :]
+    # (lat, lon) of the cells, in the order of the distances
+    grid = np.argwhere(ifn.active_cells())
 
     if lat_idx.size == 1:
 
@@ -902,29 +867,12 @@ def read_distances(lat_idx, lon_idx):
 
 def create_neigb(lat_idx, lon_idx, step, j, sim_dic=None):
 
-    mask = cfg.nc_maks_path
-
     distances = read_distances(lat_idx, lon_idx)
-
-    n_lats, n_lons = ifn.get_dims()
 
     id_neigb = np.asarray(np.where(~np.isnan(distances)))
 
-    lats = np.arange(n_lats)
-    lons = np.arange(n_lons)
-
-    # every (lat, lon) pair
-    mesh_lats, mesh_lons = np.meshgrid(lats, lons, indexing="ij")
-
-    grid = np.column_stack((mesh_lats.flatten(), mesh_lons.flatten()))
-
-    if mask:  # If mask exists, return string if masked
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:]
-        mask.close()
-        mask = mask_value.flatten()
-
-        grid = grid[mask == 1, :]
+    # (lat, lon) of the cells, in the order of the distances
+    grid = np.argwhere(ifn.active_cells())
 
     neigb = np.squeeze(grid[id_neigb])
 

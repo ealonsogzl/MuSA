@@ -607,6 +607,70 @@ class TestChecks(unittest.TestCase):
         np.testing.assert_array_equal(errors_w[inside], errors[inside])
         self.assertTrue(np.isfinite(obs_w).any())
 
+    def test_active_cells(self):
+        """Only mask == 1 runs: not 0, NaN or the fill value."""
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "mask.nc")
+        try:
+            with nc.Dataset(path, "w") as ds:
+                ds.createDimension("y", 2)
+                ds.createDimension("x", 3)
+                ds.createVariable("mask", "f4", ("y", "x"), fill_value=-9)[
+                    :] = [[0, 1, 1], [1, np.nan, -9]]
+            with config(nc_maks_path=path), \
+                    mock.patch.object(ifn, "get_dims", return_value=(2, 3)):
+                # longitude by longitude, the forcing is read in this order
+                self.assertEqual(ifn.expand_grid().tolist(),
+                                 [[1, 0], [0, 1], [0, 2]])
+                # row of each cell in the distances
+                self.assertEqual([spM.get_idrow_from_cor(0, 1),
+                                  spM.get_idrow_from_cor(0, 2),
+                                  spM.get_idrow_from_cor(1, 0)], [0, 1, 2])
+                with config(nc_maks_path=None):
+                    self.assertEqual(len(ifn.expand_grid()), 6)
+        finally:
+            shutil.rmtree(folder)
+
+    def test_observations_without_error(self):
+        """dynamic_error: every observation of the cells to run has error."""
+        nan = np.nan
+        folder = tempfile.mkdtemp()
+        mask = os.path.join(folder, "mask")
+        try:
+            with nc.Dataset(mask, "w") as ds:
+                ds.createDimension("y", 1)
+                ds.createDimension("x", 2)
+                ds.createVariable("mask", "f8", ("y", "x"))[:] = [[1, 0]]
+
+            def check(obs, error, **values):
+                path = os.path.join(folder, "obs.nc")
+                with nc.Dataset(path, "w") as ds:
+                    for dim, n in (("time", 1), ("y", 1), ("x", 2)):
+                        ds.createDimension(dim, n)
+                    for name, data in (("obs", obs), ("error", error)):
+                        ds.createVariable(
+                            name, "f8", ("time", "y", "x"))[:] = data
+                values = dict(dict(nc_maks_path=None,
+                                   implementation="distributed"), **values)
+                with config(nc_obs_path=folder, obs_var_names=["obs"],
+                            obs_error_var_names=["error"], **values), \
+                        mock.patch.object(ifn, "nc_idx", return_value=(0, 0)), \
+                        mock.patch.object(ifn, "get_dims", return_value=(1, 2)):
+                    ifn.check_obs_errors()
+
+            check([3, nan], [0.1, nan])  # no observation: no error needed
+            with self.assertRaisesRegex(Exception, "1 observations of obs"):
+                check([3, 2], [0.1, nan])
+            # the cell is not run
+            check([3, 2], [0.1, nan], nc_maks_path=mask)
+            check([3, 2], [0.1, nan], implementation="point_scale")
+            for values in (dict(nc_maks_path=mask),
+                           dict(implementation="point_scale")):
+                with self.assertRaisesRegex(Exception, "without error"):
+                    check([3, 2], [nan, 0.1], **values)
+        finally:
+            shutil.rmtree(folder)
+
     def test_point_out_of_the_grid(self):
         with config(aws_lat=0, aws_lon=0):
             with self.assertRaisesRegex(Exception, "out of the forcing grid"):

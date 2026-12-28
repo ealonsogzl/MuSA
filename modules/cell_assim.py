@@ -94,9 +94,6 @@ def cell_assimilation(lat_idx, lon_idx):
     dates_obs = ifn.get_dates_obs()
     observations, errors = ifn.obs_array(dates_obs, lat_idx, lon_idx)
 
-    if isinstance(observations, str):  # check if masked
-        return None
-
     time_dict = ifn.simulation_steps(observations, dates_obs)
 
     # If the cell has no valid observations, run the open-loop simulation

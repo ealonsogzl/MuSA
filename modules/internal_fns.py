@@ -234,6 +234,8 @@ def pre_cheks():
         )
 
     check_obs_times()
+    if cfg.r_cov == "dynamic_error" and cfg.da_algorithm != "deterministic_OL":
+        check_obs_errors()
 
     # dIm and snow17 have no SMRT coupling: run_smrt was silently ignored
     if cfg.run_smrt and import_smrt() is None:
@@ -744,6 +746,41 @@ def check_obs_times():
         )
 
 
+def active_cells():
+    """Cells to run (lat, lon): where the mask is 1, or all without mask."""
+    shape = get_dims()
+    if not cfg.nc_maks_path:
+        return np.ones(shape, dtype=bool)
+    with nc.Dataset(cfg.nc_maks_path) as ds:
+        mask = np.ma.filled(ds.variables["mask"][:].astype(float), np.nan)
+    return (mask == 1).reshape(shape)
+
+
+def check_obs_errors():
+    """dynamic_error: stop if an observation to assimilate has no error."""
+    if cfg.implementation == "point_scale":
+        cells, active = (slice(None), *nc_idx()), True
+    else:
+        cells, active = slice(None), active_cells()
+
+    for ncfile in sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc"))):
+        with nc.Dataset(ncfile) as ds:
+            for var, err_var in zip(cfg.obs_var_names, cfg.obs_error_var_names):
+                if var not in ds.variables or err_var not in ds.variables:
+                    continue  # obs_array explains the problem
+                observed = ~np.isnan(fill_nan(ds.variables[var][cells]))
+                no_error = np.isnan(fill_nan(ds.variables[err_var][cells]))
+                wrong = np.sum(observed & no_error & active)
+                if wrong:
+                    raise Exception(
+                        "{}: {} observations of {} without error ({} is NaN). "
+                        "With r_cov = 'dynamic_error' every observation needs "
+                        "its error: add it, or remove the observation".format(
+                            ncfile, wrong, var, err_var
+                        )
+                    )
+
+
 @lru_cache(maxsize=None)
 def _n_obs_dates(ncfile, name):
     """Number of dates of an observation file."""
@@ -758,7 +795,6 @@ def obs_array(dates_obs, lat_idx, lon_idx, window=None):
     other dates are NaN.
     """
     nc_obs_path = cfg.nc_obs_path
-    mask_file = cfg.nc_maks_path
     obs_var_names = cfg.obs_var_names
     date_ini = cfg.date_ini
     date_end = cfg.date_end
@@ -774,15 +810,6 @@ def obs_array(dates_obs, lat_idx, lon_idx, window=None):
 
     if not files:
         raise Exception("Observation files not found")
-
-    # Check mask
-    if mask_file:
-
-        with nc.Dataset(mask_file) as ds_mask:
-            mask_value = ds_mask.variables["mask"][lat_idx, lon_idx]
-
-        if np.isnan(mask_value):
-            return "Out_of_AOI"
 
     n_times = len(del_t)
     n_vars = len(obs_var_names)
@@ -892,15 +919,7 @@ def domain_obs_dates():
 
     if key not in _DOMAIN_OBS:
 
-        active = None
-        if cfg.nc_maks_path:
-            with nc.Dataset(cfg.nc_maks_path) as ds:
-                mask = np.ma.filled(
-                    ds.variables["mask"][:].astype(float), np.nan
-                )
-            # active cells as in expand_grid (mask == 1): 0 is not active
-            active = mask == 1
-
+        active = active_cells()
         has_data = []
         files = sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc")))
         try:
@@ -911,9 +930,7 @@ def domain_obs_dates():
                         values = np.ma.filled(
                             ds.variables[var][:].astype(float), np.nan
                         )  # (time, lat, lon)
-                        finite = np.isfinite(values)
-                        if active is not None:
-                            finite = finite & active
+                        finite = np.isfinite(values) & active
                         finite = finite.reshape(len(finite), -1).any(axis=1)
                         file_data = (
                             finite if file_data is None else file_data | finite
@@ -1412,22 +1429,9 @@ def forcing_check(forcing_df):
 
 
 def expand_grid():
-
-    mask = cfg.nc_maks_path
-
-    n_lats, n_lons = get_dims()
-    grid = np.meshgrid(range(n_lats), range(n_lons))
-    grid = np.array(grid).reshape(2, n_lats * n_lons).T
-
-    if mask:  # If mask exists, return string if masked
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:]
-        mask.close()
-        mask = mask_value.flatten("F")
-
-        grid = grid[mask == 1]
-
-    return grid
+    """(lat_idx, lon_idx) of the cells to run, longitude by longitude."""
+    lons, lats = np.nonzero(active_cells().T)
+    return np.column_stack((lats, lons))
 
 
 def season_window_starts(del_t):
