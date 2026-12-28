@@ -218,8 +218,8 @@ def model_forcing_wrt(forcing_df, wd_path, step=0):
         year=int(temp_forz_def["year"].iloc[0]),
         month=int(temp_forz_def["month"].iloc[0]),
         day=int(temp_forz_def["day"].iloc[0]),
-        hour=int(temp_forz_def["hours"].iloc[0]),
-    )
+    ) + pd.Timedelta(hours=float(temp_forz_def["hours"].iloc[0]))
+    firstdate = firstdate.round("min")
 
     # Forcing gotta start at least two timesteps before:
     # the (.sno) restart has date: firstdate - dt, and
@@ -241,7 +241,7 @@ def model_forcing_wrt(forcing_df, wd_path, step=0):
             prev_date.year,
             prev_date.month,
             prev_date.day,
-            prev_date.hour,
+            prev_date.hour + prev_date.minute / 60,
             0.0
         ]
 
@@ -279,7 +279,7 @@ def write_smet(
             "day": df["day"],
             "hour": df["hours"],
         }
-    ).dt.strftime("%Y-%m-%dT%H:%M")
+    ).dt.round("min").dt.strftime("%Y-%m-%dT%H:%M")
 
     # numpy is faster than iterating over pandas rows
     values = (
@@ -557,7 +557,7 @@ def write_nlst(wd_path, params=None, step=None):
     psum_period = int(round(calc_step * 60))
     if psum_period <= 0 or cfg.dt % psum_period != 0:
         raise Exception(
-            f"snowpack_tstep = {calc_step} min must divide the"
+            f"snowpack_tstep = {calc_step} min must divide the "
             "forcing "
             f"timestep dt = {cfg.dt} s exactly"
         )

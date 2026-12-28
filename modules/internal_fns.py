@@ -1376,7 +1376,9 @@ def read_forcing(lat_idx, lon_idx, variables, parameters):
     forcing_df["year"] = forcing_df["year"].dt.year
     forcing_df["month"] = forcing_df["month"].dt.month
     forcing_df["day"] = forcing_df["day"].dt.day
-    forcing_df["hours"] = forcing_df["hours"].dt.hour
+    # with dt < 1 h the hour has decimals (e.g. 13.5)
+    hours = forcing_df["hours"].dt
+    forcing_df["hours"] = hours.hour + hours.minute / 60
 
     check_forcing_period(len(forcing_df.index), del_t)
 

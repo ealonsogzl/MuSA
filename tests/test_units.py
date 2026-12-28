@@ -1287,6 +1287,25 @@ class TestForcingTable(unittest.TestCase):
         for name in ("Prec", "Ta", "DMF"):
             self.assertEqual(new[name].dtype, np.float32, name)
 
+    def test_dt_below_1h(self):
+        """The hours keep the minutes: SNOWPACK gets one time per step."""
+        import modules.snowpack_tools as st
+
+        period = "2019-02-28 23:00", "2019-03-01 00:50"
+        with config(dt=600, date_ini=period[0], date_end=period[1]):
+            expected = [f"{d:%Y-%m-%dT%H:%M}" for d in dates(*period)]
+            with mock.patch.object(ifn, "cache_forcing_arrays"):
+                table = ifn.read_forcing(0, 0, {}, {})
+        table = ifn.downcast_forcing(table)
+        for name in ("PSUM_PH", "SW", "LW", "Prec", "Ta", "RH", "Ua", "Ps"):
+            table[name] = 1.0
+        with tempfile.TemporaryDirectory() as folder:
+            smet = os.path.join(folder, "cell.smet")
+            st.write_smet(table, smet)
+            with open(smet) as f:
+                rows = f.read().split("[DATA]\n")[1].splitlines()
+        self.assertEqual([row.split()[0] for row in rows], expected)
+
 
 class TestForcingCopies(unittest.TestCase):
     """Spatial_propagation reuses the forcing read in the first window."""
