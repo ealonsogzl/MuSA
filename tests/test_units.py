@@ -131,6 +131,12 @@ class TestWindows(unittest.TestCase):
                          date_end="2020-08-30 21:00", dt=10800)
         self.assertEqual(w, [0, 2920])
 
+    def test_half_an_hour(self):
+        """One window per season, not one per step between 0:00 and 1:00."""
+        w = self.windows(date_ini="2018-09-01 00:00",
+                         date_end="2020-08-30 23:30", dt=1800)
+        self.assertEqual(w, [0, 17520])
+
 
 class TestSpatialWindows(unittest.TestCase):
     """Spatial_propagation: the DA windows are shared by all the cells."""

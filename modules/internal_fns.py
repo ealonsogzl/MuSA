@@ -1406,6 +1406,7 @@ def season_window_starts(del_t):
         (times.day == cfg.season_ini_day)
         & (times.month == cfg.season_ini_month)
         & (times.hour == 0)
+        & (times.minute == 0)  # dt < 1 h
     )
     return np.unique(np.append(0, season_ini_cuts))
 
