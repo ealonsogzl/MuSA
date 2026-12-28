@@ -61,6 +61,16 @@ def pre_cheks():
             "sequence); it did nothing with " + str(cfg.parallelization)
         )
 
+    if (
+        cfg.da_algorithm == "ProPBS"
+        and cfg.resampling_algorithm == "no_resampling"
+    ):
+        raise Exception(
+            "ProPBS makes each proposal from the resampled particles: with "
+            'resampling_algorithm = "no_resampling" it does not get closer '
+            'to the posterior. Use another one (e.g. "systematic_resample")'
+        )
+
     if cfg.load_prev_run and cfg.implementation == "Spatial_propagation":
         raise Exception(
             "Disable Spatial_propagation if load_prev_run is "

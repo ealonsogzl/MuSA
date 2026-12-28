@@ -823,6 +823,91 @@ class TestAMIS(unittest.TestCase):
                                        rtol=1e-9, err_msg=str(No))
 
 
+class TestLinearProblem(unittest.TestCase):
+    """
+    Linear model with two normal parameters and three observations: the
+    algorithms must give the mean and sd of the exact posterior.
+    """
+
+    n_steps, members = 12, 400
+
+    def posterior(self, algorithm, variance, **values):
+        """Mean and sd of the parameters: from MuSA, and the exact ones."""
+        from types import SimpleNamespace
+
+        import pandas as pd
+
+        names = ["Ta", "SW"]
+        n, members = self.n_steps, self.members
+        mean = np.array([flt.cnt.mean_errors[v] for v in names], float)
+        sd = np.array([flt.cnt.sd_errors[v] for v in names], float)
+        model = np.array([np.ones(n), np.linspace(0.2, 1.2, n)]).T / sd
+        seen = [3, 6, 9]
+        observations = np.full(n, np.nan)
+        observations[seen] = model[seen] @ (mean + [1.2, -0.8] * sd)
+
+        def states(x):
+            return [pd.DataFrame({"snd": model @ column}) for column in x.T]
+
+        def noise(x):
+            return [dict(zip(names, np.repeat(column[:, None], n, axis=1)))
+                    for column in x.T]
+
+        def iter_update(step=None, parameters=None, create=None,
+                        iteration=None):
+            if create:
+                ens.state_membres = states(parameters)
+                ens.noise_iter = noise(parameters)
+            else:
+                ens.noise_iter = ens.noise
+
+        np.random.seed(0)
+        prior = mean[:, None] + sd[:, None] * np.random.randn(2, members)
+        ens = SimpleNamespace(
+            members=members, observations=observations, lat_idx=0, lon_idx=0,
+            errors=np.full(n, variance), wgth=np.ones(members) / members,
+            state_membres=states(prior), noise=noise(prior), out_members=[],
+            iter_update=iter_update, update_iter_restarts=lambda: None,
+            resample=lambda *_, **__: None,
+        )
+        with config(vars_to_perturbate=names, var_to_assim=["snd"],
+                    perturbation_strategy=["normal", "normal"],
+                    da_algorithm=algorithm, max_iterations=4, **values), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = flt.implement_assimilation(ens, 0)
+        estimated = [[np.ravel(result[v + "_noise_" + stat])[0]
+                      for v in names] for stat in ("mean", "sd")]
+
+        precision = np.diag(1 / sd**2) + model[seen].T @ model[seen] / variance
+        cov = np.linalg.inv(precision)
+        exact = cov @ (mean / sd**2
+                       + model[seen].T @ observations[seen] / variance)
+        return np.array(estimated), np.array([exact, np.sqrt(np.diag(cov))])
+
+    def check(self, algorithm, variance, **values):
+        estimated, exact = self.posterior(algorithm, variance, **values)
+        np.testing.assert_allclose(  # in units of the exact sd
+            (estimated - exact) / exact[1], 0, atol=0.25, err_msg=algorithm
+        )
+
+    def test_exact_solution(self):
+        for algorithm in ("PF", "PBS", "ES", "EnKF", "IES", "IEnKF", "PIES",
+                          "ProPBS", "AdaPBS"):
+            self.check(algorithm, 0.5)
+
+    def test_propbs_collapsed_prior(self):
+        """The prior collapses: ProPBS needs several proposals."""
+        for resampling in ("bootstrapping", "residual_resample",
+                           "stratified_resample", "systematic_resample"):
+            self.check("ProPBS", 0.02, resampling_algorithm=resampling)
+
+    def test_propbs_without_resampling(self):
+        with config(da_algorithm="ProPBS",
+                    resampling_algorithm="no_resampling"):
+            with self.assertRaisesRegex(Exception, "ProPBS makes each"):
+                ifn.pre_cheks()
+
+
 class TestPerturbations(unittest.TestCase):
     def messages(self, variables, strategies):
         with config(vars_to_perturbate=variables,
