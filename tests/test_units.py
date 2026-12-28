@@ -72,6 +72,19 @@ class TestDates(unittest.TestCase):
                 dates("2019-01-01 00:00", "2019-01-01 23:00")
 
 
+class TestLMDS(unittest.TestCase):
+    def test_distances(self):
+        """LMDS of points of a plane keeps their distances."""
+        from scipy.spatial import distance
+
+        points = np.random.default_rng(0).random((60, 2)) * 100
+        lands = np.arange(0, 60, 6)
+        new = spM.landmark_MDS(
+            distance.cdist(points[lands], points), lands, 2
+        )
+        np.testing.assert_allclose(distance.pdist(new), distance.pdist(points))
+
+
 class TestWindows(unittest.TestCase):
     """Smoother windows: point/distributed and spatial must be the same."""
 
