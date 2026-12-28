@@ -216,10 +216,11 @@ topographic_features = {
 }  # Upwind Slope index (Winstral)
 
 # Topographical hyperparameters
+# (the DEM must have the same cells as the forcing, in the same order)
 DEM_res = 5  # DEM resolution
 TPI_size = 25  # TPI window size
-Sx_dmax = 15  # Sx search distance
-Sx_angle = 315  # Sx main wind direction angle
+Sx_dmax = 15  # Sx search distance (m)
+Sx_angle = 315  # Sx: where the wind comes from (degrees, 0 = N, 90 = E)
 nc_dem_varname = "DEM"  # Name of the elevation variable in the DEM
 
 # -----------------------------------

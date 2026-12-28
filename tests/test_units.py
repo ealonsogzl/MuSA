@@ -374,27 +374,70 @@ class TestDistances(unittest.TestCase):
 
 
 class TestTopography(unittest.TestCase):
-    def test_slope(self):
-        """Slope of a plane DEM that rises 10 degrees to the east."""
+    def feature(self, name, dem, **values):
+        """
+        Topographic feature of a DEM of 5 m, given with the rows from north to
+        south: it must be the same with the rows from south to north.
+        """
+        to_south = self.feature_file(name, dem, [3.0, 2.0, 1.0], **values)
+        to_north = self.feature_file(name, dem[::-1], [1.0, 2.0, 3.0],
+                                     **values)
+        np.testing.assert_allclose(to_north[::-1], to_south, atol=1e-9)
+        return to_south
+
+    def feature_file(self, name, dem, lats, **values):
         tmp = tempfile.mkdtemp(prefix="musa_dem_")
         try:
-            path = os.path.join(tmp, "plane.nc")
-            cols = np.tile(np.arange(10), (10, 1))
+            path = os.path.join(tmp, "dem.nc")
             with nc.Dataset(path, "w") as ds:
-                ds.createDimension("y", 10)
-                ds.createDimension("x", 10)
-                ds.createVariable("DEM", "f8", ("y", "x"))[:] = (
-                    2000 + np.tan(np.radians(10)) * cols * 5
-                )
+                ds.createDimension("y", dem.shape[0])
+                ds.createDimension("x", dem.shape[1])
+                ds.createVariable("DEM", "f8", ("y", "x"))[:] = dem
             features = {
-                k: k == "slope" for k in helpers.cfg.topographic_features
+                k: k == name for k in helpers.cfg.topographic_features
             }
             with config(dem_path=path, nc_dem_varname="DEM", DEM_res=5,
-                        topographic_features=features):
-                slope = spM.get_topo_arr()["slope"]
-            np.testing.assert_allclose(slope, 10.0, atol=1e-6)
+                        topographic_features=features, **values), \
+                    mock.patch.object(ifn, "get_dims",
+                                      return_value=(np.array(lats), None)):
+                return spM.get_topo_arr()[name]
         finally:
             shutil.rmtree(tmp)
+
+    def test_slope(self):
+        """Slope of a plane DEM that rises 10 degrees to the east."""
+        cols = np.tile(np.arange(10), (10, 1))
+        dem = 2000 + np.tan(np.radians(10)) * cols * 5
+        np.testing.assert_allclose(self.feature("slope", dem), 10.0, atol=1e-6)
+
+    def test_dah(self):
+        """The slopes facing SSW are the warmest."""
+        south, east = np.indices((10, 10)) * 5.0
+        dah = []
+        for azimuth in (22.5, 112.5, 157.5, 202.5, 247.5):
+            a = np.radians(azimuth)
+            plane = 2000 - 0.5 * (east * np.sin(a) - south * np.cos(a))
+            dah.append(self.feature("DAH", plane)[5, 5])
+        self.assertEqual(np.argmax(dah), 3)
+        self.assertAlmostEqual(dah[0], -dah[3])  # facing NNE
+        self.assertAlmostEqual(dah[1], 0)  # facing ESE
+        self.assertAlmostEqual(dah[2], dah[4])
+
+    def test_sx(self):
+        """Angle to a wall 20 m high (40 m in the first row), 5 m per cell."""
+        dem = np.zeros((9, 9))
+        dem[:, 3] = 20  # wall from north to south
+        dem[0, 3] = 40
+        for wind, col, distance in ((270, 5, 10), (90, 2, 5),
+                                    (315, 5, 10)):
+            sx = self.feature("Sx", dem, Sx_angle=wind, Sx_dmax=15)
+            if wind == 315:  # diagonal: 2 columns are 2 * sqrt(2) cells
+                self.assertGreater(sx[6, col], 0.8)
+            else:
+                np.testing.assert_allclose(sx[:, col],
+                                           np.arctan(dem[:, 3] / distance))
+            # downwind of the wall more than Sx_dmax, or upwind of it
+            self.assertAlmostEqual(sx[6, 8 if wind != 90 else 5], 0)
 
 
 class TestChecks(unittest.TestCase):

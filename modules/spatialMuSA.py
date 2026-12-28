@@ -27,8 +27,8 @@ except ImportError:
     # where SuiteSparse/scikit-sparse is not installed.
     sksparse = None
     _CHOLMOD_ERRORS = ()
-from scipy.interpolate import griddata, RegularGridInterpolator
-from scipy.ndimage import rotate
+from scipy.interpolate import griddata
+from scipy.ndimage import map_coordinates
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 
@@ -129,49 +129,30 @@ def fill_nan_arr(array):
     return interp_grid
 
 
-def regrid(data, out_x, out_y):
-    m = max(data.shape[0], data.shape[1])
-    y = np.linspace(0, 1.0 / m, data.shape[0])
-    x = np.linspace(0, 1.0 / m, data.shape[1])
-    interpolating_function = RegularGridInterpolator(
-        (y, x), data.astype("float64")
-    )
+def Sx(dem_arr, north):
+    """
+    Upwind slope index of Winstral: the maximum angle (radians) from each cell
+    to the terrain in the direction the wind comes from (Sx_angle, clockwise
+    from the north), up to Sx_dmax metres. north is 1 if the rows of the DEM go
+    from south to north and -1 if they go from north to south. The cells
+    without terrain upwind take the nearest value.
+    """
+    wind = np.radians(cfg.Sx_angle)
+    # one cell upwind (rounded: cos(90) = 6e-17 is out of the first row)
+    d_row, d_col = np.round([north * np.cos(wind), np.sin(wind)], 9)
+    rows, cols = np.indices(dem_arr.shape)
+    index = np.full(dem_arr.shape, np.nan)
+    for n in range(1, int(cfg.Sx_dmax / cfg.DEM_res) + 1):
+        upwind = map_coordinates(
+            dem_arr,
+            [rows + n * d_row, cols + n * d_col],
+            order=1,
+            cval=np.nan,
+        )
+        angle = np.arctan((upwind - dem_arr) / (n * cfg.DEM_res))
+        index = np.fmax(index, angle)
 
-    yv, xv = np.meshgrid(
-        np.linspace(0, 1.0 / m, out_y), np.linspace(0, 1.0 / m, out_x)
-    )
-
-    return interpolating_function((xv, yv))
-
-
-def Sx(dem_arr):
-    Sx_dmax = cfg.Sx_dmax
-    DEM_res = cfg.DEM_res
-    dmax_grid = int(Sx_dmax / DEM_res)
-
-    rotated_arr = rotate(dem_arr, angle=cfg.Sx_angle - 90, cval=np.nan)
-    wind_field = rotated_arr.copy()
-    wind_field[:] = np.nan
-    for (x, y), Z in np.ndenumerate(rotated_arr):
-
-        zwalk = rotated_arr[x, y + 1 : y + dmax_grid]
-        if len(zwalk) == 0:
-            continue
-        distance = (np.arange(y + 1, y + len(zwalk) + 1) - y) * DEM_res
-        upward_angle = (zwalk - Z) / distance
-        winstral = np.max(np.tan(upward_angle))
-
-        wind_field[x, y] = winstral
-
-    wind_field[np.isnan(wind_field)] = -1
-
-    Sx = rotate(wind_field, angle=-(cfg.Sx_angle - 90), mode="nearest")
-
-    ids = np.where(Sx > 0)
-    Sx = Sx[ids[0].min() : ids[0].max(), ids[1].min() : ids[1].max()]
-    Sx = regrid(Sx, dem_arr.shape[0], dem_arr.shape[1])
-
-    return Sx
+    return fill_nan_arr(index)
 
 
 def get_topo_arr():
@@ -186,6 +167,11 @@ def get_topo_arr():
     dem_arr = ifn.fill_nan(dem_arr)  # from numpy.ma to numpy
     dem_arr = fill_nan_arr(dem_arr)
 
+    # The cells of the DEM are those of the forcing, in the same order: do its
+    # rows go to the north (1) or to the south (-1)?
+    lats = ifn.get_dims(return_ncdim=True)[0][:]
+    north = 1 if lats[-1] > lats[0] else -1
+
     # Grid spacing
     dels = 1
 
@@ -199,8 +185,8 @@ def get_topo_arr():
     slope = np.sqrt(px**2 + py**2)
     slope = np.degrees(np.arctan(slope))
 
-    # aspect
-    aspect = 57.29578 * np.arctan2(py, -px)
+    # aspect: azimuth of the downslope direction (px: from row to row)
+    aspect = np.degrees(np.arctan2(-py, -north * px))
 
     # Diurnal Anisotropic Heat
     amax = 202.500
@@ -239,7 +225,7 @@ def get_topo_arr():
     # winstral wind parameter
 
     try:
-        winstral_sx = Sx(dem_arr)
+        winstral_sx = Sx(dem_arr, north)
     except Exception:
         print("Unable to calculate Sx parameter, assuming flat terrain")
         winstral_sx = np.zeros_like(dem_arr)
