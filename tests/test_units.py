@@ -694,6 +694,62 @@ class TestPerturbations(unittest.TestCase):
         self.assertEqual(np.random.rand(), expected)
 
 
+class TestMCMC(unittest.TestCase):
+    def test_initial_state(self):
+        """The chain starts from the restart files, as the ensemble."""
+        from types import SimpleNamespace
+
+        import pandas as pd
+
+        n = 5
+        for step, restart, dump in ((0, False, None), (0, True, "dump"),
+                                    (1, False, "dump")):
+            runs = []
+
+            def run_model(forcing, dump):
+                runs.append(dump)
+                return pd.DataFrame({"snd": forcing["Prec"]}), None
+
+            ensemble = SimpleNamespace(
+                step=step, real_time_restart=restart, lat_idx=0, lon_idx=0,
+                forcing=pd.DataFrame({"Prec": np.ones(n), "Ta": 270.0}),
+                observations=np.array([np.nan, np.nan, 1.0, np.nan, np.nan]),
+                errors=np.full(n, 0.1), out_members_iter=["dump"],
+                train_parameters=[np.ones((2, 6))] * 2,
+                train_pred=[np.ones((1, 6))] * 2, _run_model=run_model,
+            )
+            with config(vars_to_perturbate=["Ta", "Prec"],
+                        var_to_assim=["snd"]), \
+                    mock.patch.object(flt, "model"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                flt.mcmc(ensemble, np.ones((1, 1)), np.array([0.1]),
+                         chain_len=3, adaptive=False, histcov=False)
+            self.assertEqual(runs, [dump] * 3)
+
+    def test_members_from_the_state_of_the_chain(self):
+        """IES-MCMC runs the members from the initial state of the chain."""
+        import modules.internal_class as ic
+
+        for algorithm, expected in (("IES-MCMC", ["a", "a"]),
+                                    ("IES-MCMC_AI", ["a", "b"])):
+            with config(da_algorithm=algorithm, ensemble_members=2), \
+                    mock.patch.object(ic, "model"), \
+                    mock.patch.object(ic, "met") as met_tools:
+                met_tools.perturb_parameters.return_value = ("forcing", {})
+                ensemble = ic.SnowEnsemble(0, 0)
+                ensemble.out_members_iter = ["a", "b"]
+                dumps = []
+
+                def run_members(members):
+                    for _, dump in members:
+                        dumps.append(dump)
+                        yield {}, {}
+
+                ensemble._run_members = run_members
+                ensemble.create_MCMC(np.ones((2, 2)), step=1)
+                self.assertEqual(dumps, expected)
+
+
 class TestModels(unittest.TestCase):
     def test_import_model(self):
         for name, module in models.MODEL_MODULES.items():

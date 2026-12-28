@@ -439,6 +439,10 @@ class SnowEnsemble:
         # create temporal model dir
         self.temp_dest = model.model_copy(self.lat_idx, self.lon_idx)
 
+        # The parameters of the chain of IES-MCMC are only valid with the
+        # initial state of its model runs, the one of the first member
+        same_state = cfg.da_algorithm == "IES-MCMC"
+
         # Ensemble generator
         noise = [None] * self.members
 
@@ -448,7 +452,7 @@ class SnowEnsemble:
                     self.forcing, noise=mcmc_storage[:, mbr], update=True
                 )
                 yield member_forcing, (
-                    self.out_members_iter[mbr]
+                    self.out_members_iter[0 if same_state else mbr]
                     if step != 0 or self.real_time_restart
                     else None
                 )

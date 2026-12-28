@@ -440,10 +440,12 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
     # the initial conditions will be defined by a random particle after the
     # IES. This is fine for years 0 but not optimal for the following seasons.
     # Here it might make sense to use PIES and use the highest weight
-    init_conditions = Ensemble.out_members_iter[0]
+    init_conditions = None
+    if Ensemble.step != 0 or Ensemble.real_time_restart:
+        init_conditions = Ensemble.out_members_iter[0]
 
     # create tmp storage of the model
-    temp_dest = model.model_copy(Ensemble.lat_idx, Ensemble.lon_idx)
+    Ensemble.temp_dest = model.model_copy(Ensemble.lat_idx, Ensemble.lon_idx)
 
     # Init chain
     phic = np.reshape(
@@ -510,27 +512,8 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
         )
         phip = transform_space(phip.T, "to_normal").T
 
-        # write perturbed forcing
-        model.model_forcing_wrt(forcing_mcmcstep, temp_dest, Ensemble.step)
-        # Write init conditions or dump file from previous run if step != 0
-        if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
-            if Ensemble.step != 0:
-                model.write_dump(init_conditions, temp_dest)
-            # create open loop simulation
-            model.model_run(temp_dest)
-            # read model outputs
-            state_tmp, dump_tmp = model.model_read_output(
-                temp_dest, Ensemble.step
-            )
-
-        elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
-            # state at the end of the previous window (also dIm, snow17)
-            if Ensemble.step != 0:
-                state_tmp, dump_tmp = model.model_run(
-                    forcing_mcmcstep, init_conditions
-                )
-            else:
-                state_tmp, dump_tmp = model.model_run(forcing_mcmcstep)
+        # as the members of the ensemble (restart files, SMRT...)
+        state_tmp, _ = Ensemble._run_model(forcing_mcmcstep, init_conditions)
 
         mcmc_step_simulations = get_predictions([state_tmp], cfg.var_to_assim)
         _, predicted_step, _ = tidy_obs_pred_rcov(
@@ -577,7 +560,9 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
                     Cp = ct.cov_nearest(Cp, method="clipped")
     # Clean tmp directory
     try:
-        shutil.rmtree(os.path.split(temp_dest)[0], ignore_errors=True)
+        shutil.rmtree(
+            os.path.split(Ensemble.temp_dest)[0], ignore_errors=True
+        )
     except TypeError:
         pass
     printstr = "mcmc done, adaptive=%s, acceptance rate=%4.2f" % (
