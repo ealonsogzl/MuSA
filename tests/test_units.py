@@ -564,6 +564,16 @@ class TestResampling(unittest.TestCase):
             np.testing.assert_allclose(copies, len(w) * w, atol=0.06,
                                        err_msg=name)
 
+    def test_negligible_weights(self):
+        """Particles with a weight of almost 0 are never copied."""
+        w = np.full(100, 1e-30)
+        w[[20, 70]] = 0.6, 0.4
+        np.random.seed(0)
+        for name in ("residual_resample", "stratified_resample",
+                     "systematic_resample", "bootstrapping"):
+            copied = np.unique(getattr(flt, name)(w))
+            np.testing.assert_array_equal(copied, [20, 70], err_msg=name)
+
 
 class TestScalars(unittest.TestCase):
     """

@@ -718,29 +718,9 @@ def gp_emulator(X_train, y_train):
 
 def bootstrapping(weights):
 
-    weights = np.asarray(weights)
-
-    # Sort weights and positions
-    sorted_index = np.argsort(-weights)
-    weights_sorted = -np.sort(-weights)
-
-    w_sc = np.cumsum(weights_sorted)
-
-    # Init results vector
+    # N independent draws, each particle with probability equal to its weight
     N = len(weights)
-    indexes = np.empty(N, dtype=int)
-
-    for j in range(N):
-
-        u = np.random.rand()
-        d = u - w_sc
-        here = d == max(d[d < 0])
-
-        # HACK: there is a small chance of len(here) > 2.
-        # included np.random.choice to select randomlly if that happens
-        indexes[j] = np.random.choice(sorted_index[here])
-
-    return indexes
+    return np.random.choice(N, size=N, p=weights)
 
 
 def residual_resample(weights):
