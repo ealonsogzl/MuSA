@@ -1140,14 +1140,16 @@ def generate_local_rho(curren_lat, current_lon, neig_lat, neig_long):
     # Always an array, also with a single observation in the neighbourhood
     neig_ids = np.atleast_1d(get_idrow_from_cor(neig_lat, neig_long))
 
+    # Each neighbour is read once (whole columns, the chunks of the file): with
+    # one index per observation netCDF reads the values one by one
+    cells, obs_cell = np.unique(
+        neig_ids.flatten().astype(int), return_inverse=True
+    )
     f = nc.Dataset(name_dist)
-    d_curent_neig = f.variables["Dist"][
-        neig_ids.flatten().astype(int), current_id
-    ]
-    d_neig_neig = f.variables["Dist"][
-        neig_ids.flatten().astype(int), neig_ids.flatten().astype(int)
-    ]
+    d_curent_neig = f.variables["Dist"][:, current_id][cells][obs_cell]
+    d_neig_neig = f.variables["Dist"][:, cells][cells]
     f.close()
+    d_neig_neig = d_neig_neig[np.ix_(obs_cell, obs_cell)]
 
     rho_par_predicted_obs = [GC(d_curent_neig, c_par) for c_par in c]
     rho_predicted_obs = GC(d_neig_neig, max(c))

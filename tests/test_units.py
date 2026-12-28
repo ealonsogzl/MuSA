@@ -341,6 +341,32 @@ class TestDistances(unittest.TestCase):
                 np.testing.assert_allclose(a, b, err_msg=dist_algo)
 
 
+    def test_local_rho(self):
+        """Correlations of the neighbours with several dates per cell."""
+        tmp = tempfile.mkdtemp(prefix="musa_dist_")
+        grid = np.indices((4, 5)).reshape(2, -1).T * 5.0
+        dist = np.linalg.norm(grid[:, None] - grid[None], axis=2)
+        lat, lon = np.array([0, 2, 0, 3, 2]), np.array([1, 2, 1, 4, 2])
+        cells = lat * 5 + lon
+        try:
+            with config(spatial_propagation_storage_path=tmp, c=[12, 12],
+                        nc_maks_path=None), \
+                    mock.patch.object(ifn, "get_dims", return_value=(4, 5)):
+                spM.save_distance(dist, 0)
+                rho_par, rho_obs = spM.generate_local_rho(
+                    2, 1, lat[:, None], lon[:, None]
+                )
+                n_par = len(helpers.cfg.vars_to_perturbate)
+                np.testing.assert_allclose(
+                    rho_par, np.tile(spM.GC(dist[11, cells], 12), (n_par, 1))
+                )
+                np.testing.assert_allclose(
+                    rho_obs, spM.GC(dist[np.ix_(cells, cells)], 12)
+                )
+        finally:
+            shutil.rmtree(tmp)
+
+
 class TestTopography(unittest.TestCase):
     def test_slope(self):
         """Slope of a plane DEM that rises 10 degrees to the east."""
