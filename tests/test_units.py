@@ -741,6 +741,58 @@ class TestScalars(unittest.TestCase):
         self.assertTrue(0 < accepted <= 50)
 
 
+class TestEmulator(unittest.TestCase):
+    def test_training_with_one_iteration(self):
+        """Each prediction goes with the parameters that gave it."""
+        from types import SimpleNamespace
+
+        import pandas as pd
+
+        members = 6
+
+        def run(factors):
+            """Model: the snow depth is the factor of precipitation."""
+            ens.state_membres = [pd.DataFrame({"snd": [x, x]})
+                                 for x in factors]
+
+        def noise(factors):
+            return [{"Prec": np.full(2, x)} for x in factors]
+
+        def iter_update(step, parameters, create, iteration):
+            ens.noise_iter = noise(parameters[0])
+            run(parameters[0])
+
+        for iterations in (1, 2):
+            trained = {}
+            prior = np.linspace(0.6, 1.4, members)
+            ens = SimpleNamespace(
+                members=members, observations=np.array([np.nan, 1.2]),
+                errors=np.full(2, 0.01), noise=noise(prior),
+                iter_update=iter_update, update_iter_restarts=lambda: None,
+                create_MCMC=lambda *_: None, train_parameters=[], train_pred=[]
+            )
+            run(prior)
+
+            def store(parameters, predicted, _):
+                ens.train_parameters.append(parameters)
+                ens.train_pred.append(predicted)
+
+            def chain(parameters, predicted, *_, **__):
+                trained.update(x=parameters, y=predicted)
+                raise StopIteration
+
+            ens.store_train_data = store
+            with config(vars_to_perturbate=["Prec"], var_to_assim=["snd"],
+                        perturbation_strategy=["lognormal"],
+                        da_algorithm="IES-MCMC_AI",
+                        max_iterations=iterations), \
+                    mock.patch.object(flt, "AI_mcmc", side_effect=chain), \
+                    self.assertRaises(StopIteration):
+                flt.implement_assimilation(ens, 0)
+            self.assertEqual(trained["x"].shape[1], members * (iterations + 1))
+            np.testing.assert_allclose(np.exp(trained["x"]), trained["y"])
+
+
 class TestAMIS(unittest.TestCase):
     def test_many_observations(self):
         """

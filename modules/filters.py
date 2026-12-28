@@ -1697,8 +1697,9 @@ def implement_assimilation(Ensemble, step):
             predicted = get_predictions(list_state, var_to_assim)
             predicted = tidy_predictions(predicted, mask)
 
-            # get prior
-            param_array = get_parameters(Ensemble, j)
+            # get the updated parameters, those of these predictions (j + 1:
+            # with max_iterations = 1, get_parameters(0) is the prior)
+            param_array = get_parameters(Ensemble, j + 1)
 
             Ensemble.store_train_data(param_array, predicted, j + 1)
 
