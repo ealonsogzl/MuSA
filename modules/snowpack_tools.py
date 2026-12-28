@@ -839,111 +839,34 @@ def read_snowpack_profile(filename, variables, rename=None):
     return df
 
 
-def profile_to_subdomains(
-    df,
-    n_subdomains=3,
-    thickness_prefix="Dsnw",
-    # stats=("mean", "min", "max"),
-):
+def profile_to_subdomains(top, values, n_subdomains=3):
     """
-    Convierte perfiles SNOWPACK en un conjunto fijo de features.
+    Sum of a variable of the snow layers (e.g. their SWE) in n_subdomains
+    parts of the same thickness, from the ground to the surface. A layer in
+    two parts is divided between them.
 
-    Parameters
-    ----------
-    df : DataFrame
-        DataFrame generado a partir del perfil.
-    n_subdomains : int
-        Número de subdominios verticales.
-    thickness_prefix : str
-        Variable que contiene el espesor de capa.
-    stats : iterable
-
-    Returns
-    -------
-    DataFrame
+    top: height of the top of each layer; values: variable of each layer.
+    Both (time steps x layers, from the ground), NaN where a time step has
+    fewer layers.
+    Returns (time steps x n_subdomains), 0 without snow.
     """
+    bottom = np.zeros_like(top)
+    bottom[:, 1:] = top[:, :-1]
+    surface = np.where(np.isfinite(top), top, 0).max(axis=1, initial=0)
+    bounds = np.linspace(0, surface, n_subdomains + 1)[:, :, None]
 
-    # ------------------------
-    # identificar variables
-    # ------------------------
-
-    layer_pattern = re.compile(r"(.+)_layer(\d+)")
-
-    variables = sorted(
-        {m.group(1) for col in df.columns if (m := layer_pattern.match(col))}
-    )
-
-    def layer_num(c):
-        return int(c.split("layer")[-1])
-
-    thickness_cols = sorted(
-        df.filter(regex=rf"^{thickness_prefix}_layer\d+$").columns,
-        key=layer_num,
-    )
-    var_cols = {
-        var: sorted(
-            df.filter(regex=rf"^{var}_layer\d+$").columns, key=layer_num
+    out = np.zeros((len(top), n_subdomains))
+    for j in range(n_subdomains):
+        overlap = np.minimum(top, bounds[j + 1]) - np.maximum(
+            bottom, bounds[j]
         )
-        for var in variables
-    }
+        inside = (overlap > 1e-9) & ~np.isnan(values)
+        part = np.divide(
+            overlap, top - bottom, out=np.zeros_like(top), where=inside
+        )
+        out[:, j] = np.sum(values * part, axis=1, where=inside)
 
-    # variables.discard(thickness_prefix)
-
-    # numpy arrays instead of df.iterrows() and per-row pandas selections
-    # (same operations and sums, much faster)
-    thickness_all = df[thickness_cols].to_numpy(dtype=float)
-    vals_all = {
-        var: df[var_cols[var]].to_numpy(dtype=float) for var in variables
-    }
-
-    outputs = []
-
-    for i in range(len(df)):
-
-        out = {}
-
-        thickness = thickness_all[i]
-        thickness = thickness[np.isfinite(thickness)]
-        n = len(thickness)
-
-        # no layers / no snow -> row of NaNs
-        if n == 0 or thickness[-1] <= 0:
-            outputs.append(out)
-            continue
-
-        hs = thickness[-1]
-        bottom = np.concatenate(([0.0], thickness[:-1]))
-        bounds = np.linspace(0, hs, n_subdomains + 1)
-
-        # ----------------------------------
-        # recorrer variables
-        # ----------------------------------
-
-        for var in variables:
-
-            vals = vals_all[var][i][:n]
-            m = len(vals)  # layers with values
-            t, b = thickness[:m], bottom[:m]
-            dz = t - b
-            valid = ~np.isnan(vals)
-
-            # overlap of each layer (columns) with each subdomain (rows)
-            overlap = np.minimum(t, bounds[1:, None]) - np.maximum(
-                b, bounds[:-1, None]
-            )
-
-            for j in range(n_subdomains):
-
-                sel = valid & (overlap[j] > 1e-9)
-
-                if sel.any():
-                    out[f"{var}_sub{j+1}"] = np.sum(
-                        vals[sel] * (overlap[j][sel] / dz[sel])
-                    )
-
-        outputs.append(out)
-
-    return pd.DataFrame(outputs, index=df.index)
+    return out
 
 
 def drop_soil(df, height="Dsnw", snow_only=()):
@@ -1019,39 +942,14 @@ def model_read_output(wd_path, step, read_dump=True):
         )
 
     if cfg.post_profile:
-        df = profile.filter(regex=r"^(Dsnw|rhosnw)_layer")
-        df = drop_soil(df)
+        df = drop_soil(profile.filter(regex=r"^(Dsnw|rhosnw)_layer"))
+        top = df.filter(regex=r"^Dsnw_layer").to_numpy() / 100
+        rho = df.filter(regex=r"^rhosnw_layer").to_numpy()
+        swe = np.diff(top, axis=1, prepend=0) * rho
 
-        D = df.filter(regex=r"^Dsnw_layer") / 100
-        # thickness of each layer
-        thick = D.diff(axis=1)
-
-        # the first layer starts at the ground (no snow layer at all if there
-        # is no snow in the whole run, e.g. a summer window of PF/EnKF)
-        if D.shape[1] > 0:
-            thick.iloc[:, 0] = D.iloc[:, 0]
-        rho = df.filter(regex=r"^rhosnw_layer")
-
-        SWE = pd.DataFrame(
-            thick.to_numpy() * rho.to_numpy(),
-            index=D.index,
-            columns=[f"SWE_layer{i}" for i in range(1, D.shape[1] + 1)],
-        )
-
-        df = pd.concat([D, SWE], axis=1)
-
-        domains = profile_to_subdomains(df, n_subdomains=cfg.pro_domains)
-        domains = domains.drop(columns=domains.filter(regex="Dsnw").columns)
-
-        # Si no snow, SWE = 0 (all the subdomains, also without snow in the
-        # whole run)
-        domains = domains.reindex(
-            columns=[f"SWE_sub{i}" for i in range(1, cfg.pro_domains + 1)]
-        ).fillna(0)
-
-        state = pd.concat(
-            [state.reset_index(drop=True), domains.reset_index(drop=True)],
-            axis=1,
+        state = state.reset_index(drop=True)
+        state[[f"SWE_sub{i + 1}" for i in range(cfg.pro_domains)]] = (
+            profile_to_subdomains(top, swe, cfg.pro_domains)
         )
 
     if cfg.run_smrt:

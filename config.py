@@ -348,7 +348,7 @@ SNFRAC = 3  # snow cover fraction           : 1, 2, 3
 # SNOWPACK configuration
 # -----------------------------------
 
-post_profile = True
+post_profile = False
 pro_domains = 10
 
 # SNOWPACK internal timestep (CALCULATION_STEP_LENGTH) in min

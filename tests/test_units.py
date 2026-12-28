@@ -1495,5 +1495,24 @@ class TestResults(unittest.TestCase):
             shutil.rmtree(folder)
 
 
+class TestSnowpackSubdomains(unittest.TestCase):
+    def test_swe(self):
+        """SWE of the snow layers in parts of the same thickness."""
+        with config(numerical_model="SNOWPACK"):
+            import modules.snowpack_tools as sp
+
+        nan = np.nan
+        top = np.array([[1.0, 3.0, 4.0], [2.0, nan, nan], [nan, nan, nan]])
+        swe = np.array([[100.0, 600.0, 200.0], [500.0, nan, nan], [nan] * 3])
+        np.testing.assert_allclose(
+            sp.profile_to_subdomains(top, swe, 2),
+            [[400, 500], [250, 250], [0, 0]],
+        )
+        # no snow layer in the whole run
+        np.testing.assert_array_equal(
+            sp.profile_to_subdomains(top[:, :0], swe[:, :0], 2), np.zeros((3, 2))
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
