@@ -39,6 +39,21 @@ def dates(ini, end):
     )
 
 
+class TestSnow17Density(unittest.TestCase):
+    def test_rounding(self):
+        """Without snowfall nor melt, the rounding of SWE is not melt."""
+        from modules.snow17 import swe_to_thickness
+
+        def snd(swe):
+            return swe_to_thickness(
+                swe, 100.0, 300.0, 3600.0, 300.0, 500.0, 100.0, 864000.0
+            )[0]
+
+        constant = np.full(500, 300.0)
+        noise = constant * (1 + 1e-15 * (-1) ** np.arange(500))
+        np.testing.assert_allclose(snd(noise), snd(constant))
+
+
 class TestDates(unittest.TestCase):
     def test_hourly(self):
         del_t = dates("2019-01-01 00:00", "2019-01-02 00:00")

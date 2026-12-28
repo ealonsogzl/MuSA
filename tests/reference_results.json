@@ -33,9 +33,9 @@
   },
   "point_snow17_IES": {
     "cells": 1,
-    "error_open_loop": 2.7886810011285195,
-    "error_posterior": 0.5967684002483592,
-    "mean_posterior": 3.6412867938770965,
+    "error_open_loop": 2.7875623919946304,
+    "error_posterior": 0.5968275350682876,
+    "mean_posterior": 3.640040629050311,
     "observations": 17,
     "posterior_nan": 0.0
   },

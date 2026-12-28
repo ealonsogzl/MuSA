@@ -334,8 +334,9 @@ def swe_to_thickness(swe, prerho, preSWE, dt, rcld, rmlt, rhof, trho):
                 # new density mass/volume
                 rhos = (S_old + dS) / vol_new
 
-        # After mass change, apply relaxation toward targets:
-        if dS < 0:
+        # After mass change, apply relaxation toward targets (without mass
+        # change dS can be -1e-14 mm by rounding: that is not melt):
+        if dS < -1e-6:
             # warm regime: relax toward rmlt if rhos < rmlt
             if rhos < rmlt:
                 rhos = rmlt + (rhos - rmlt) * exp_fac
