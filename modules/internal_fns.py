@@ -77,6 +77,22 @@ def pre_cheks():
             "of the previous window) and DAW_rejuvenation (from the prior)"
         )
 
+    # the covariance of the parameters needs more particles than parameters
+    particles = cfg.ensemble_members
+    if cfg.da_algorithm == "AdaPBS":  # it only uses the best ones
+        particles = int(np.round(cfg.Neffthrs * particles))
+    if (
+        cfg.da_algorithm in ("AdaPBS", "ProPBS", "PIES")
+        and particles <= len(cfg.vars_to_perturbate)
+    ):
+        raise Exception(
+            "{} needs more ensemble_members: {} particles (Neffthrs * "
+            "ensemble_members with AdaPBS) are not enough for the covariance "
+            "of {} vars_to_perturbate".format(
+                cfg.da_algorithm, particles, len(cfg.vars_to_perturbate)
+            )
+        )
+
     if (
         cfg.da_algorithm == "PF"
         and cfg.resampling_algorithm == "no_resampling"

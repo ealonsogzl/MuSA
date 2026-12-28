@@ -1025,6 +1025,16 @@ class TestLinearProblem(unittest.TestCase):
                     with self.assertRaisesRegex(Exception, "only for PF and"):
                         ifn.pre_cheks()
 
+    def test_few_members(self):
+        """2 parameters: their covariance needs more than 2 particles."""
+        for algorithm, few in (("AdaPBS", 25), ("ProPBS", 2), ("PIES", 2)):
+            with config(da_algorithm=algorithm, Neffthrs=0.1):
+                with config(ensemble_members=few):
+                    with self.assertRaisesRegex(Exception, "needs more"):
+                        ifn.pre_cheks()
+                with config(ensemble_members=few + 1):
+                    ifn.pre_cheks()
+
 
 class TestRejuvenation(unittest.TestCase):
     """DAW_rejuvenation: parameters of the next window from the prior."""
