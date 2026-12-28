@@ -138,7 +138,7 @@ def pp_psychrometric(ta2, rh2, precc, ret_fr=False):
     liquid_prec = precc * rain_fr
     solid_prec = precc * (1.0 - rain_fr)
 
-    thresh = 0.1 / 3600.0
+    thresh = 0.01 / 3600.0
 
     liquid_prec = np.where(liquid_prec < thresh, 0.0, liquid_prec)
     solid_prec = np.where(solid_prec < thresh, 0.0, solid_prec)

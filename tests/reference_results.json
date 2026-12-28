@@ -9,17 +9,17 @@
   },
   "point_FSM2_PBS": {
     "cells": 1,
-    "error_open_loop": 3.2594282521921047,
-    "error_posterior": 1.0237608113709618,
-    "mean_posterior": 2.8180157910375034,
+    "error_open_loop": 3.233101303086561,
+    "error_posterior": 1.0103509846855612,
+    "mean_posterior": 2.836574477307937,
     "observations": 17,
     "posterior_nan": 0.0
   },
   "point_FSM2mem_EnKF": {
     "cells": 1,
-    "error_open_loop": 3.259403704720385,
-    "error_posterior": 0.6876018047332764,
-    "mean_posterior": 4.259686631314895,
+    "error_open_loop": 3.2330785078160904,
+    "error_posterior": 0.6921043360934538,
+    "mean_posterior": 4.270845620071187,
     "observations": 17,
     "posterior_nan": 0.0
   },
@@ -41,9 +41,9 @@
   },
   "spatial_FSM2mem_IES": {
     "cells": 9,
-    "error_open_loop": 2.700595456072026,
-    "error_posterior": 1.083534361064142,
-    "mean_posterior": 2.3704633491685967,
+    "error_open_loop": 2.6730239554095307,
+    "error_posterior": 1.0800993193330524,
+    "mean_posterior": 2.377351308618885,
     "observations": 153,
     "posterior_nan": 0.0
   }
