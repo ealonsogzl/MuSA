@@ -11,7 +11,6 @@ import numpy as np
 import pandas as pd
 import os
 import shutil
-import threading
 import multiprocessing as mp
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
@@ -91,16 +90,6 @@ def _run_member_copy(lat_idx, lon_idx, *args):
         _remove_copy(temp_dest)
 
 
-def _member_process_init():
-    """Initializer of the member processes."""
-    # Exit with the process that owns the pool: when safe_pool stops the
-    # processes of the cells, nothing else would stop these ones
-    parent = mp.parent_process()
-    threading.Thread(
-        target=lambda: (parent.join(), os._exit(1)), daemon=True
-    ).start()
-
-
 _MEMBER_POOL = None
 
 
@@ -116,7 +105,7 @@ def _member_pool():
         _MEMBER_POOL = ProcessPoolExecutor(
             processes,
             mp_context=mp.get_context("spawn"),
-            initializer=_member_process_init,
+            initializer=fns.exit_with_parent,
         )
         # At the exit of this process: before the queues of the pool close
         # (exitpriority 10) and before multiprocessing waits for its child

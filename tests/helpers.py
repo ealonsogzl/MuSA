@@ -110,6 +110,14 @@ def cell_dies(lat_idx, lon_idx):
     return lat_idx
 
 
+def cell_writes_pid(folder, number):
+    import time
+
+    with open(os.path.join(folder, str(os.getpid())), "w"):
+        pass
+    time.sleep(60)
+
+
 def cell_sleeps(lat_idx, lon_idx):
     import time
 

@@ -1238,6 +1238,38 @@ class TestPool(unittest.TestCase):
         notes = getattr(error.exception, "__notes__", [])
         self.assertIn("MuSA cell: lat_idx = 2, lon_idx = 3", notes)
 
+    @unittest.skipUnless(os.name == "posix", "signals")
+    def test_main_process_killed(self):
+        """The processes of the cells do not outlive main.py."""
+        import subprocess
+        import sys
+
+        folder = tempfile.mkdtemp()
+        code = ("import tests.helpers as h, modules.internal_fns as ifn;"
+                "ifn.pool_wrap(h.cell_writes_pid, [({!r}, 0)] * 2, 2)")
+        main = subprocess.Popen([sys.executable, "-c", code.format(folder)],
+                                cwd=helpers.REPO)
+        try:
+            limit = time.time() + 60
+            while len(os.listdir(folder)) < 2 and time.time() < limit:
+                time.sleep(0.2)
+            workers = [int(pid) for pid in os.listdir(folder)]
+            self.assertEqual(len(workers), 2)
+            main.kill()
+            main.wait()
+            time.sleep(3)
+            alive = []
+            for pid in workers:
+                try:
+                    os.kill(pid, 9)
+                    alive.append(pid)
+                except ProcessLookupError:
+                    pass
+            self.assertEqual(alive, [])
+        finally:
+            main.kill()
+            shutil.rmtree(folder)
+
     def test_timeout(self):
         with self.assertRaisesRegex(Exception, "did not finish in timeout"):
             self.run_pool(helpers.cell_sleeps, [0, 5], timeout=1)

@@ -34,6 +34,7 @@ if cfg.MPI:
 import re
 import subprocess
 import gc
+import threading
 import time
 
 
@@ -529,7 +530,7 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
         # Windows supports at most 61 workers
         max_workers=min(nprocess, 61) if os.name == "nt" else nprocess,
         mp_context=mp.get_context(),  # spawn, see main.py
-        initializer=set_forcing_block,
+        initializer=_cell_process_init,
         initargs=initargs,
     )
     try:
@@ -550,6 +551,22 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
         raise
     executor.shutdown(wait=True)
     return results
+
+
+def exit_with_parent():
+    """
+    Pool initializer: exit when the process that owns the pool ends, also if
+    it is killed. Nothing else would stop this one, and it keeps its memory.
+    """
+    parent = mp.parent_process()
+    threading.Thread(
+        target=lambda: (parent.join(), os._exit(1)), daemon=True
+    ).start()
+
+
+def _cell_process_init(*args):
+    exit_with_parent()
+    set_forcing_block(*args)
 
 
 class CellTask:
