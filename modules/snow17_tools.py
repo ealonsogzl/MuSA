@@ -132,6 +132,7 @@ def model_run(forcing_sbst, init=None):
         rmlt,
         rhof,
         trho,
+        cfg.dt,
     )
 
     Results = pd.DataFrame({"SWE": SWE, "snd": snd, "outflow": outflow})

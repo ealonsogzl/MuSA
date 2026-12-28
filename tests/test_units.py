@@ -726,6 +726,31 @@ class TestModels(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "Model not implemented"):
                 models.import_model()
 
+    def test_snow17_timestep(self):
+        """The compiled model follows dt (numba froze the first cfg.dt)."""
+        import pandas as pd
+
+        import modules.snow17_tools as s17
+
+        n = 100
+        forcing = {"year": 2019, "month": 1, "day": 1, "hours": 0,
+                   "Ta": 278.15, "Prec": 0.0, "press": 8e4}
+        forcing = pd.DataFrame(forcing, index=range(n))
+        for name in s17.SNOW17_PARAMETERS:
+            forcing[name] = getattr(flt.cnt, name)
+        forcing["XLAT"] = 42.0
+        melted = {}
+        for dt_s in (3600, 10800):
+            days = pd.date_range("2019-01-01", periods=n, freq=f"{dt_s}s")
+            forcing["day"], forcing["hours"] = days.day, days.hour
+            snowpack = np.array([0.0, 0.0, 0.0, 900.0, 0.0, 900.0, 0.3])
+            with config(dt=dt_s):
+                state, _ = s17.model_run(forcing, snowpack)
+            melted[dt_s] = 900 - state["SWE"].iloc[-1]
+        # n steps of 3 h melt about three times n steps of 1 h
+        self.assertGreater(melted[3600], 1)
+        self.assertGreater(melted[10800], 2.5 * melted[3600])
+
     def test_smrt_coupling(self):
         with config(numerical_model="snow17"):
             self.assertIsNone(models.import_smrt())
