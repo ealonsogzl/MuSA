@@ -72,6 +72,16 @@ def pre_cheks():
             'to the posterior. Use another one (e.g. "systematic_resample")'
         )
 
+    if (
+        cfg.da_algorithm == "PF"
+        and cfg.resampling_algorithm == "no_resampling"
+    ):
+        print(
+            'PF with resampling_algorithm = "no_resampling": the observations '
+            "do not change the next DA windows. To run it as a filter use "
+            "another resampling_algorithm and redraw_prior = True"
+        )
+
     if cfg.load_prev_run and cfg.implementation == "Spatial_propagation":
         raise Exception(
             "Disable Spatial_propagation if load_prev_run is "
