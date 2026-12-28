@@ -13,8 +13,6 @@ import numba as nb
 import pandas as pd
 import modules.met_tools as met
 import config as cfg
-import pdcast as pdc
-import warnings
 import modules.internal_fns as ifn
 
 model_columns = ["SWE", "snd", "fSCA"]
@@ -185,15 +183,4 @@ def unit_conversion(forcing_df):
     forcing_df.Prec = forcing_df.Prec + forcing_offset["Prec"]
     forcing_df.Ta = forcing_df.Ta + forcing_offset["Ta"]
 
-    # Save some space
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-
-        forcing_df = pdc.downcast(forcing_df, numpy_dtypes_only=True)
-
-    # HACK: Do not allow float16 in DMF, otherwise numba crash. This is a
-    # temporalhack while numba developers implement half precission floats
-    # in CPU
-    forcing_df["DMF"] = forcing_df["DMF"].astype("float32")
-
-    return forcing_df
+    return ifn.downcast_forcing(forcing_df)

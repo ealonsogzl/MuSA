@@ -11,8 +11,6 @@ import constants as cnt
 import numpy as np
 import pandas as pd
 import config as cfg
-import pdcast as pdc
-import warnings
 import modules.internal_fns as ifn
 from modules.snow17 import snow17
 from datetime import datetime, timedelta
@@ -246,10 +244,4 @@ def unit_conversion(forcing_df):
     forcing_df.Prec = forcing_df.Prec + forcing_offset["Prec"]
     forcing_df.Ta = forcing_df.Ta + forcing_offset["Ta"]
 
-    # Save some space
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-
-        forcing_df = pdc.downcast(forcing_df, numpy_dtypes_only=True)
-
-    return forcing_df
+    return ifn.downcast_forcing(forcing_df)

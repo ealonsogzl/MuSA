@@ -16,8 +16,6 @@ import config as cfg
 import constants as cnt
 import modules.met_tools as met
 import secrets
-import pdcast as pdc
-import warnings
 import numpy as np
 import modules.internal_fns as ifn
 
@@ -189,13 +187,7 @@ def unit_conversion(forcing_df):
     forcing_df.Ua = forcing_df.Ua + forcing_offset["Ua"]
     forcing_df.Ps = forcing_df.Ps + forcing_offset["Ps"]
 
-    # Save some space
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-
-        forcing_df = pdc.downcast(forcing_df, numpy_dtypes_only=True)
-
-    return forcing_df
+    return ifn.downcast_forcing(forcing_df)
 
 
 def stable_forcing(forcing_df):

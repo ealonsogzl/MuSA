@@ -835,6 +835,19 @@ class TestPool(unittest.TestCase):
             self.run_pool(helpers.cell_sleeps, [0, 5], timeout=1)
 
 
+class TestForcingTable(unittest.TestCase):
+    def test_types(self):
+        """Neither float16 nor small integers in the forcing variables."""
+        import pandas as pd
+
+        table = pd.DataFrame({"year": 2019, "Prec": np.zeros(5),
+                              "Ta": 273.5, "DMF": 0.125}, index=range(5))
+        new = ifn.downcast_forcing(table)
+        self.assertEqual(new["year"].dtype, np.uint16)
+        for name in ("Prec", "Ta", "DMF"):
+            self.assertEqual(new[name].dtype, np.float32, name)
+
+
 class TestForcingCopies(unittest.TestCase):
     """Spatial_propagation reuses the forcing read in the first window."""
 

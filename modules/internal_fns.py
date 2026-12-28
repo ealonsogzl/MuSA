@@ -429,6 +429,24 @@ def downcast_output(output):
     return output
 
 
+def downcast_forcing(forcing_df):
+    """
+    Save some space in a table of forcing. The variables and the parameters
+    stay at least as float32: numba does not support float16 (e.g. all the
+    temperatures multiple of 0.5 K), and a column of zeros as uint8 overflows
+    when it is multiplied by dt. The date columns can be small integers.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        forcing_df = pdc.downcast(forcing_df, numpy_dtypes_only=True)
+
+    for name in forcing_df.columns.difference(["year", "month", "day",
+                                               "hours"]):
+        if forcing_df[name].dtype not in (np.float32, np.float64):
+            forcing_df[name] = forcing_df[name].astype(np.float32)
+    return forcing_df
+
+
 def second_order(state, year, month, day, hour):
     """
     DAsord: add the variables cfg.DAord_names to a model output with
