@@ -326,6 +326,27 @@ class TestSpatialWait(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class TestNumbaCache(unittest.TestCase):
+    def test_changed_source(self):
+        """FSM2mem is compiled again if any of its files changes."""
+        from modules.fsm2 import _remove_stale_cache
+
+        folder = tempfile.mkdtemp()
+        try:
+            compiled = os.path.join(folder, "__pycache__", "_loop.x.nbi")
+            source = os.path.join(folder, "_constants.py")
+            os.mkdir(os.path.dirname(compiled))
+            for text, kept in (("G = 9.81", False), ("G = 9.81", True),
+                               ("G = 9.80", False)):
+                for name, content in ((source, text), (compiled, "")):
+                    with open(name, "w") as f:
+                        f.write(content)
+                _remove_stale_cache(folder)
+                self.assertEqual(os.path.exists(compiled), kept)
+        finally:
+            shutil.rmtree(folder)
+
+
 class TestDistances(unittest.TestCase):
     def distances(self, dist_algo, distance_mat_calc, coords):
         """Distances (dist_0.nc) and correlations of get_rho."""
