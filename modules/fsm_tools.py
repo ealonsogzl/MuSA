@@ -579,26 +579,6 @@ def model_read_output(fsm_path, step, read_dump=True):
         return state
 
 
-def model_remove(fsm_path):
-    """
-    Remove the temporal FSM directory
-    Parameters
-    ----------
-    fsm_path : string
-        FSM temporal location.
-
-    Returns
-    -------
-    None.
-
-    """
-    if os.path.exists(fsm_path):
-        if cfg.tmp_path is not None:  # Remove the random path
-            fsm_path = os.path.split(fsm_path)[0]
-
-        shutil.rmtree(fsm_path, ignore_errors=True)
-
-
 def stable_forcing(forcing_df):
 
     temp_forz_def = forcing_df.copy()

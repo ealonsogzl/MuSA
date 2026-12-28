@@ -93,26 +93,6 @@ def model_compile_HPC(HPC_task_id):
     model_compile()
 
 
-def model_remove(wd_path):
-    """
-    Remove the temporal wd directory
-    Parameters
-    ----------
-    wd_path : string
-        wd temporal location.
-
-    Returns
-    -------
-    None.
-
-    """
-    if os.path.exists(wd_path):
-        if cfg.tmp_path is not None:  # Remove the random path
-            wd_path = os.path.split(wd_path)[0]
-
-        shutil.rmtree(wd_path, ignore_errors=True)
-
-
 # Columns of the forcing table read with forcing_var_names
 FORCING_VARIABLES = {
     "SW": "SW_var_name",

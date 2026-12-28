@@ -14,7 +14,6 @@ import numpy as np
 import pandas as pd
 import netCDF4 as nc
 import datetime as dt
-from copy import deepcopy
 from scipy.spatial import distance, cKDTree
 from scipy.sparse import lil_matrix, csc_array, issparse, eye
 try:
@@ -1128,11 +1127,6 @@ def create_ensemble_cell(
         step=step, lat=lat_idx, lon=lon_idx, obs=obs_flag
     )
 
-    # If file exists adn restart = True, continue to next
-    if cfg.restart_run and os.path.isfile(name_ensemble_end):
-
-        return None
-
     if ifn.forcing_check(main_forcing):
         # The other cells would wait forever for the ensemble of this one
         raise Exception(
@@ -1175,9 +1169,7 @@ def create_ensemble_cell(
             name_ensemble = [
                 k for k in sim_dic.keys() if fnmatchcase(k, name_ensemble)
             ][0]
-            Ensemble = deepcopy(
-                ifn.io_read(sim_dic[name_ensemble], in_mem=True)
-            )
+            Ensemble = ifn.io_read(sim_dic[name_ensemble], in_mem=True)
         else:
             name_ensemble = os.path.join(cfg.output_path, name_ensemble)
             name_ensemble = glob.glob(name_ensemble)[0]
@@ -1366,7 +1358,7 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
     # in both obs:TRUE/FALSE using wildcardsEnsemble = ifn.io_read(sim_dic[file], in_mem=True)
     try:  # If current cell do not exist return None
         if in_mem:
-            Ensemble = deepcopy(ifn.io_read(sim_dic[file], in_mem=True))
+            Ensemble = ifn.io_read(sim_dic[file], in_mem=True)
         else:
 
             Ensemble = ifn.io_read(file)
@@ -1376,15 +1368,10 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
         return None
 
-    # If new file exist from a previous run, continue
     obs_flag = ~np.isnan(Ensemble.observations).all()
     name_ensemble = "{step}_{j}it_ensbl_{lat}_{lon}_obs{obs}.pkl.blp".format(
         step=step, j=j, lat=lat_idx, lon=lon_idx, obs=obs_flag
     )
-
-    if cfg.restart_run and os.path.isfile(name_ensemble):
-        # If file exists, continue to next
-        return None
 
     # try to update with neig inf (a numerical failure keeps the prior)
     try:
@@ -1580,8 +1567,8 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
                     for k in list_of_simdic[step].keys()
                     if fnmatchcase(k, fname)
                 ][0]
-                Ensemble = deepcopy(
-                    ifn.io_read(list_of_simdic[step][fname], in_mem=True)
+                Ensemble = ifn.io_read(
+                    list_of_simdic[step][fname], in_mem=True
                 )
 
             else:

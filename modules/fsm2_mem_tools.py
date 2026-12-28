@@ -280,17 +280,8 @@ def model_run(forcing_df, init=None):
     return state, _dump_dataframe(condiciones_finales)
 
 
-def model_remove(fsm_path):
-    """FSM2mem has no working directory to remove."""
-    return None
-
-
 def forcing_table(lat_idx, lon_idx, step=0):
     return _fsm_tools().forcing_table(lat_idx, lon_idx, step)
-
-
-def unit_conversion(forcing_df):
-    return _fsm_tools().unit_conversion(forcing_df)
 
 
 # ---------------------------------------------------------------------------
@@ -298,32 +289,11 @@ def unit_conversion(forcing_df):
 # ---------------------------------------------------------------------------
 
 
-def stable_forcing(forcing_df):
-    """Apply the same stability filters as the Fortran FSM2 backend."""
-    temp_forz_def = forcing_df.copy()
-
-    temp_forz_def.loc[temp_forz_def["SW"] < 0, "SW"] = 0
-    temp_forz_def.loc[temp_forz_def["LW"] < 0, "LW"] = 0
-    temp_forz_def.loc[temp_forz_def["Prec"] < 0, "Prec"] = 0
-    temp_forz_def.loc[temp_forz_def["Ua"] < 0, "Ua"] = 0
-
-    temp_forz_def.loc[temp_forz_def["RH"] > 100, "RH"] = 100
-    temp_forz_def.loc[temp_forz_def["RH"] < 0, "RH"] = 1
-
-    mask = temp_forz_def["vegh"] < (temp_forz_def["hbas"] + 1)
-    temp_forz_def.loc[mask, "vegh"] = 0.0
-    temp_forz_def.loc[mask, "VAI"] = 0.0
-
-    temp_forz_def.loc[temp_forz_def["Prec"] < 0.01 / 3600, "Prec"] = 0
-
-    return temp_forz_def
-
-
 def _prepare_forcing(forcing_df):
     """Build the FSM2 forcing and configuration from MuSA's forcing table."""
     import modules.met_tools as met
 
-    temp_forz_def = stable_forcing(forcing_df.copy())
+    temp_forz_def = _fsm_tools().stable_forcing(forcing_df)
 
     if cfg.precipitation_phase == "Harder":
         Rf, Sf = met.pp_psychrometric(
