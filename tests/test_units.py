@@ -1235,6 +1235,19 @@ class TestNextWindow(unittest.TestCase):
             self.check(new[i], x[i, [100, 200]].mean(),
                        flt.cnt.sd_errors[name] * flt.cnt.sdfrac)
 
+    def test_one_member(self):
+        """All the weight in one member, without low Neff: the same fix."""
+        ensemble = SnowEnsemble(0, 0)
+        ensemble.wgth = np.eye(5)[2]
+        ensemble.out_members_iter = [np.zeros(1) for _ in range(5)]
+        ensemble.noise_iter = [{"Ta": np.array([float(x)])} for x in range(5)]
+        with config(da_algorithm="ProPBS", vars_to_perturbate=["Ta"],
+                    perturbation_strategy=["normal"],
+                    DAW_parameters=["posterior"]):
+            _, prior = ensemble.next_window()
+        self.assertEqual(
+            prior["Ta"], (2, flt.cnt.sd_errors["Ta"] * flt.cnt.sdfrac))
+
     def test_prior_maps(self):
         """
         Spatial_propagation: "prior" is the map, "posterior" is the map with

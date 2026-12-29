@@ -360,7 +360,8 @@ class SnowEnsemble:
 
         prior = {}
         for var, (mean, sd) in flt.posterior_shape(self, timestep=-1).items():
-            if self.lowNeff:  # Fix to recover from collapse
+            # Fix to recover from collapse
+            if self.lowNeff or np.isclose(sd, 0):
                 sd = cnt.sd_errors[var] * cnt.sdfrac
             if origins[var] == "posterior":
                 prior[var] = mean, sd
