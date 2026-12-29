@@ -1336,7 +1336,6 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
     if in_mem is None:  # read at call time, not when importing
         in_mem = cfg.spatial_in_mem
-    vars_to_perturbate = cfg.vars_to_perturbate
 
     # Open cell to assim
     if j == 0:
@@ -1407,23 +1406,7 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
                 lat_idx, lon_idx, neig_lat, neig_long
             )
 
-            prior = np.ones((len(vars_to_perturbate), Ensemble.members))
-            for cont, var in enumerate(vars_to_perturbate):
-                if j == 0:
-                    var_tmp = [
-                        Ensemble.noise[x][var] for x in range(Ensemble.members)
-                    ]
-                else:
-                    var_tmp = [
-                        Ensemble.noise_iter[x][var]
-                        for x in range(Ensemble.members)
-                    ]
-                var_tmp = np.asarray(var_tmp)
-                var_tmp = np.squeeze(var_tmp)
-                # HACK: next lines have to be modified with time varying
-                # perturbations
-                # var_tmp = np.squeeze(var_tmp[:, mask])
-                prior[cont, :] = var_tmp[:, 0]
+            prior = flt.get_parameters(Ensemble, j)
 
             # translate paramsto normal distribution
             prior = flt.transform_space(prior, "to_normal")
