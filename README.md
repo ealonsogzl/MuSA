@@ -43,27 +43,21 @@ The support of other variables like liquid water content, density, ice content e
 ### Data assimilation algorithms
 There are different data assimilation and resampling algorithms implemented in MuSA.  Some testing should be done when developing data assimilation experiments, as the performance may be different depending on the problem to solve, and regarding the literature there is not a clear winner. Also, the computational cost will be different, and may be a strong conditioner in some situations.
 
-The **filters** update the simulation at each observation, or every `filter_DAW` time steps. The **smoothers** use all the observations of the season at once.
+- **Filters** update the simulation at each observation, or every `filter_DAW` time steps: Particle Filter (`PF`), Ensemble Kalman Filter (`EnKF`) and Iterative Ensemble Kalman Filter (`IEnKF`).
+- **Smoothers** use all the observations of the season at once: Particle Batch Smoother (`PBS`), Adaptive PBS (`AdaPBS`), Proposal PBS (`ProPBS`), Ensemble Smoother (`ES`), Iterative ES (`IES`), Particle-adjusted IES (`PIES`), Robust Adaptive Metropolis initialised by IES (`IES-MCMC`) and the same with an emulator instead of the model (`IES-MCMC_AI`).
 
-| `da_algorithm` | Name | Type | Uses `max_iterations` | `resampling_algorithm` | `Spatial_propagation` | Minimum `ensemble_members` ¹ |
-|---|---|---|:---:|:---:|:---:|:---:|
-| `PF` | Particle Filter | Filter | – | ✔ | – | 2 |
-| `EnKF` | Ensemble Kalman Filter | Filter | – | – | ✔ ² | 2 |
-| `IEnKF` | Iterative Ensemble Kalman Filter | Filter | ✔ | – | ✔ | 2 |
-| `PBS` | Particle Batch Smoother | Smoother | – | ✔ | – | 2 |
-| `AdaPBS` | Adaptive Particle Batch Smoother | Smoother | ✔ | – | – | 26 ³ |
-| `ProPBS` | Proposal Particle Batch Smoother | Smoother | ✔ | ✔ | – | 3 |
-| `ES` | Ensemble Smoother | Smoother | – | – | ✔ ² | 2 |
-| `IES` | Iterative Ensemble Smoother | Smoother | ✔ | – | ✔ | 2 |
-| `PIES` | Particle-adjusted Iterative Ensemble Smoother | Smoother | ✔ | ✔ | – | 3 |
-| `IES-MCMC` | Robust Adaptive Metropolis initialised by IES | Smoother | ✔ | – | – | 2 |
-| `IES-MCMC_AI` | As IES-MCMC, with an emulator instead of the model | Smoother | ✔ | – | – | 2 |
+Not all the options of [config.py](config.py) act with all of them:
 
-¹ To run with two `vars_to_perturbate`, not a recommended size: use many more. `ProPBS` and `PIES` need more members than variables.
+| Option | Algorithms |
+|---|---|
+| `max_iterations` | `IEnKF`, `AdaPBS`, `ProPBS`, `IES`, `PIES`, `IES-MCMC`, `IES-MCMC_AI` |
+| `resampling_algorithm` | `PF`, `PBS`, `ProPBS`, `PIES` |
+| `filter_DAW` | `PF`, `EnKF`, `IEnKF` |
+| `Spatial_propagation` | `EnKF`, `IEnKF`, `ES`, `IES` |
 
-² Set `max_iterations = 1`.
+With `Spatial_propagation`, set `max_iterations = 1` for `EnKF` and `ES`.
 
-³ `Neffthrs * ensemble_members`, rounded, must be larger than the number of variables: with `Neffthrs = 0.1`, 15 members with one variable, 26 with two and 35 with three.
+`ProPBS` and `PIES` need more `ensemble_members` than `vars_to_perturbate`. `AdaPBS` needs many more: `Neffthrs * ensemble_members`, rounded, must be larger than the number of variables (26 members with two variables and `Neffthrs = 0.1`).
 
 `da_algorithm = "deterministic_OL"` runs the model without assimilation.
 
@@ -74,7 +68,7 @@ The **filters** update the simulation at each observation, or every `filter_DAW`
 #### From one window to the next
 At the end of a window, each member passes its state (the snowpack) and its perturbation parameters to the next one. Two options control it, in this order:
 
-1. `resampling_algorithm` repeats the members with large weights and removes those with small weights, states and parameters together. It can be `"bootstrapping"`, `"residual_resample"`, `"stratified_resample"`, `"systematic_resample"` or `"no_resampling"`. It only acts with the algorithms that give weights (✔ in the table): with the others, all the members are equally likely.
+1. `resampling_algorithm` repeats the members with large weights and removes those with small weights, states and parameters together. It can be `"bootstrapping"`, `"residual_resample"`, `"stratified_resample"`, `"systematic_resample"` or `"no_resampling"`. It only acts with the algorithms that give weights (in the table above): with the others, all the members are equally likely.
 2. `DAW_parameters` chooses the parameters of the next window, with one value per variable of `vars_to_perturbate`:
 
 | Value | Parameters of the next window |
