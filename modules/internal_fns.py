@@ -1130,6 +1130,15 @@ _FORCING_CACHE_VERSION = 2
 
 def _forcing_source():
     """What the intermediate forcing was read from (restart_forcing)."""
+    import constants as cnt
+
+    # Parameters of the models, forcing_offset and forcing_multiplier (not the
+    # perturbations). As text: pandas copies the attributes of a table in
+    # every operation
+    constants = {
+        name: value for name, value in vars(cnt).items()
+        if isinstance(value, (int, float)) or name.startswith("forcing_")
+    }
     return (
         _FORCING_CACHE_VERSION,
         cfg.nc_forcing_path, cfg.date_ini, cfg.date_end, cfg.dt,
@@ -1137,6 +1146,7 @@ def _forcing_source():
         cfg.SOIL_T0,  # Tsoil0 of SNOWPACK
         cfg.run_smrt,  # k of SNOWPACK
         getattr(cfg, "SMRT_k_layers", False),  # k_factor instead of k
+        repr((cfg.forcing_var_names, cfg.param_var_names, constants)),
     )
 
 
@@ -1149,8 +1159,8 @@ def read_intermediate_forcing(final_directory, step):
             return forcing_df
         warnings.warn(
             "restart_forcing: intermediate forcing of another forcing, "
-            "period, model, SOIL_T0, run_smrt or SMRT_k_layers (or an older "
-            "MuSA); reading the forcing files"
+            "period, model, SOIL_T0, run_smrt, SMRT_k_layers or constants.py "
+            "(or an older MuSA); reading the forcing files"
         )
     run_file = _run_forcing_file(final_directory)
     if (

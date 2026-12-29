@@ -1609,6 +1609,14 @@ class TestForcingCopies(unittest.TestCase):
                             self.assertIsNone(
                                 ifn.read_intermediate_forcing(cell, 0)
                             )
+                with mock.patch.object(flt.cnt, "DMF", 9.0), \
+                        self.assertWarns(UserWarning):
+                    self.assertIsNone(ifn.read_intermediate_forcing(cell, 0))
+                # the perturbations do not change the forcing
+                with mock.patch.object(flt.cnt, "sd_errors", {}):
+                    self.assertIsNotNone(
+                        ifn.read_intermediate_forcing(cell, 0)
+                    )
                 # written by MuSA 2.5.0 (without the version)
                 old = pd.DataFrame({"Ta": [-9999.0]})
                 old.attrs["musa_source"] = ifn._forcing_source()[1:6]
