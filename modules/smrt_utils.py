@@ -16,15 +16,16 @@ import xarray as xr
 import config as cfg
 from smrt import make_model, make_soil, sensor_list  # noqa: F401 (sensor list used by eval)
 
-# Soil used before cfg.SMRT_soil existed; also fills keys missing from it
+# Fills the keys missing from cfg.SMRT_soil. None: from the snow model
 DEFAULT_SOIL = {
-    "moisture": 0.20435,
-    "sand": 0.6,
-    "clay": 0.3,
-    "drymatter": 1100,
+    "moisture": None,
     "roughness_rms": 5e-3,
     "corr_length": 5e-2,
 }
+
+# Minimum moisture of the soil (m3 m-3). SMRT fails with 0, e.g. when the soil
+# of SNOWPACK dries in summer
+MIN_MOISTURE = 1e-3
 
 # Below this value, SMRT gives zero backscatter (i.e. -200 dB for 0)
 SIGMA_DB_MIN = -150.0
@@ -75,29 +76,59 @@ def make_em_model(snowpack):
             f"SMRT_emmodel = {name!r} not supported. "
             'Use "iba", "iba_dense" or "symsce_torquato21"'
         )
+
+    # DORT streams (cfg.SMRT_n_max_stream; None: the SMRT default, 32)
+    streams = getattr(cfg, "SMRT_n_max_stream", None)
+    dort = {} if streams is None else dict(n_max_stream=streams)
+
     if name == "symsce_torquato21":
-        return make_model("symsce_torquato21", "dort")
+        return make_model("symsce_torquato21", "dort", rtsolver_options=dort)
     # Without snow, make_snowpack adds a transparent layer: plain IBA then
     if name == "iba_dense" and all(
         layer.emmodel is None for layer in snowpack.layers
     ):
         return make_model(
-            "iba", "dort", emmodel_options=dict(dense_snow_correction="auto")
+            "iba",
+            "dort",
+            emmodel_options=dict(dense_snow_correction="auto"),
+            rtsolver_options=dort,
         )
-    return make_model("iba", "dort")
+    return make_model("iba", "dort", rtsolver_options=dort)
     
 
 
-def make_substrate(sensor, temperature):
-    """Soil under the snow from cfg.SMRT_soil. The temperature (K) comes
-    from each model. Passive: soil_wegmuller; Active: iem_fung92"""
+def liquid_soil_water(temperature, water, sand, clay):
+    """Liquid part (m3 m-3) of the total water (liquid and ice, m3 m-3) of a
+    soil layer at this temperature (K). Freezing curve of FSM2 (THERMAL.F90
+    and FSM2.F90), which does not write the liquid water. SNOWPACK freezes all
+    the water of the soil just below 0 C, but real soils keep part of it
+    liquid, so the curve is used for both models"""
+    Tm = 273.15
+    if temperature >= Tm:
+        return water
+
+    b = 3.1 + 15.7 * clay - 0.3 * sand
+    sathh = 10 ** (0.17 - 0.63 * clay - 1.58 * sand)
+    Vsat = 0.505 - 0.037 * clay - 0.142 * sand
+    dPsidT = -917 * 0.334e6 / (1000 * 9.81 * Tm)
+    liquid = Vsat * (dPsidT * (temperature - Tm) / sathh) ** (-1 / b)
+    return min(water, liquid)
+
+
+def make_substrate(sensor, temperature, water, sand, clay):
+    """Soil under the snow, with the temperature (K), total water (liquid and
+    ice, m3 m-3) and sand and clay fractions of the snow model. Its moisture
+    is the liquid part of the water, or that of cfg.SMRT_soil if not None.
+    Passive: soil_wegmuller; Active: iem_fung92"""
     soil = {**DEFAULT_SOIL, **cfg.SMRT_soil}
+    moisture = soil["moisture"]
+    if moisture is None:
+        moisture = liquid_soil_water(temperature, water, sand, clay)
     common = dict(
         temperature=temperature,
-        moisture=soil["moisture"],
-        sand=soil["sand"],
-        clay=soil["clay"],
-        drymatter=soil["drymatter"],
+        moisture=max(moisture, MIN_MOISTURE),
+        sand=sand,
+        clay=clay,
         roughness_rms=soil["roughness_rms"],
     )
     if is_active(sensor):

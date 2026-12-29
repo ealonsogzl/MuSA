@@ -11,8 +11,6 @@ import numpy as np
 from scipy.special import expit, logit
 import constants as cnt
 import config as cfg
-from statsmodels.stats.weightstats import DescrStatsW
-import modules.spatialMuSA as spM
 
 
 def pp_psychrometric(ta2, rh2, precc, ret_fr=False):
@@ -140,7 +138,7 @@ def pp_psychrometric(ta2, rh2, precc, ret_fr=False):
     liquid_prec = precc * rain_fr
     solid_prec = precc * (1.0 - rain_fr)
 
-    thresh = 0.1 / 3600.0
+    thresh = 0.01 / 3600.0
 
     liquid_prec = np.where(liquid_prec < thresh, 0.0, liquid_prec)
     solid_prec = np.where(solid_prec < thresh, 0.0, solid_prec)
@@ -227,6 +225,7 @@ PERTURBATION_KIND = {
     "Prec": "multiplicative",
     "SW": "multiplicative",
     "Ua": "multiplicative",
+    "k_factor": "multiplicative",  # SMRT_k_layers
     "Ta": "additive",
     "LW": "additive",
     "RH": "additive",
@@ -423,9 +422,20 @@ def perturb_parameters(
     member=None,
     noise=None,
     update=False,
-    readGSC=False,
+    prior=None,
     GSC_filename=None,
 ):
+    """
+    Perturb the forcing with the parameters of a member. noise: one value per
+    variable; those that are None are drawn from the prior: the maps of
+    GSC_filename (Spatial_propagation), the posteriors of the previous run
+    (load_prev_run) or constants.py. prior ({variable: (mean, sd)}, in normal
+    space) replaces the mean and sd of constants.py.
+    """
+    if noise is None:
+        noise = [None] * len(cfg.vars_to_perturbate)
+    if prior is None:
+        prior = {}
 
     forcing_copy = main_forcing.copy()
 
@@ -465,28 +475,31 @@ def perturb_parameters(
         var_tmp = vars_to_perturbate[idv]
         strategy_tmp = perturbation_strategy[idv]
 
-        if readGSC:
+        if noise[idv] is not None:
+            noise_coef = np.repeat(noise[idv], n_steps)
+        elif GSC_filename is not None:
+            # import here spatialMuSA to avoid circular import
+            import modules.spatialMuSA as spM
             parameter = spM.read_parameter(
-                GSC_filename, lat_idx, lon_idx, var_tmp, member
+                GSC_filename,
+                lat_idx,
+                lon_idx,
+                var_tmp,
+                member,
+                prior.get(var_tmp),
             )
             noise_coef = np.repeat(parameter, n_steps)
-
-        elif update:
-            noise_coef = noise[idv]
-            noise_coef = np.repeat(noise_coef, n_steps)
+        elif cfg.load_prev_run:
+            noise_coef = create_noise_from_posterior(
+                posteriors, strategy_tmp, var_tmp
+            )
         else:
-            if cfg.load_prev_run:
-                noise_coef = create_noise_from_posterior(
-                    posteriors, strategy_tmp, var_tmp
-                )
-            else:
-                noise_coef = create_noise(
-                    strategy_tmp,
-                    n_steps,
-                    mean_errors[var_tmp],
-                    sd_errors[var_tmp],
-                    var_tmp,
-                )
+            mean, sd = prior.get(
+                var_tmp, (mean_errors[var_tmp], sd_errors[var_tmp])
+            )
+            noise_coef = create_noise(
+                strategy_tmp, n_steps, mean, sd, var_tmp
+            )
 
         noise_coef = add_process_noise(noise_coef, var_tmp, strategy_tmp)
         # If lognormal perturbation multiplicate, else add
@@ -499,80 +512,3 @@ def perturb_parameters(
         noise_storage[var_tmp] = noise_coef
 
     return forcing_copy, noise_storage
-
-
-def get_shape_from_noise(noise_dict, wgth, lowNeff):
-
-    vars_to_perturbate = cfg.vars_to_perturbate
-    perturbation_strategy = cfg.perturbation_strategy
-    ensemble_members = cfg.ensemble_members
-    upper_bounds = cnt.upper_bounds
-    lower_bounds = cnt.lower_bounds
-
-    storage = np.ones((len(vars_to_perturbate), 2))
-
-    for count, var in enumerate(vars_to_perturbate):
-
-        var_temp = [
-            noise_dict[mbr][var].copy() for mbr in range(ensemble_members)
-        ]
-        var_temp = np.asarray(var_temp)
-        var_temp = np.squeeze(var_temp)
-
-        # Transform this from log-space to make it normally distributed
-        if perturbation_strategy[count] == "lognormal":
-            var_temp = np.log(var_temp)
-
-        if perturbation_strategy[count] in [
-            "logitnormal_mult",
-            "logitnormal_adi",
-        ]:
-            var_temp = glogit(var_temp, lower_bounds[var], upper_bounds[var])
-
-        # reduce the timeserie to its mean
-
-        d1 = DescrStatsW(np.squeeze(var_temp), weights=wgth)
-        mu = np.mean(d1.mean)
-        sigma = np.mean(d1.std)
-
-        # Fix to recover from collapse through particle rejuvenation
-        if lowNeff:
-            sigma = cnt.sd_errors[var] * cnt.sdfrac
-
-        storage[count, 0] = mu
-        storage[count, 1] = sigma
-
-    return storage
-
-
-def redraw(func_shape):
-
-    perturbation_strategy = cfg.perturbation_strategy
-    upper_bounds = cnt.upper_bounds
-    lower_bounds = cnt.lower_bounds
-
-    storage = np.ones(len(perturbation_strategy))
-
-    for count, var in enumerate(perturbation_strategy):
-
-        mu = func_shape[count, 0].copy()
-        sigma = func_shape[count, 1].copy()
-
-        new_pert = mu + sigma * np.random.randn(1)
-        if var == "lognormal":
-            # re-draw in log-space
-            new_pert = np.exp(new_pert)
-
-        if perturbation_strategy[count] in [
-            "logitnormal_mult",
-            "logitnormal_adi",
-        ]:
-
-            varindict = cfg.vars_to_perturbate[count]
-            new_pert = gexpit(
-                new_pert, lower_bounds[varindict], upper_bounds[varindict]
-            )
-
-        storage[count] = new_pert
-
-    return storage

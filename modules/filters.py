@@ -440,10 +440,12 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
     # the initial conditions will be defined by a random particle after the
     # IES. This is fine for years 0 but not optimal for the following seasons.
     # Here it might make sense to use PIES and use the highest weight
-    init_conditions = Ensemble.out_members_iter[0]
+    init_conditions = None
+    if Ensemble.step != 0 or Ensemble.real_time_restart:
+        init_conditions = Ensemble.out_members_iter[0]
 
     # create tmp storage of the model
-    temp_dest = model.model_copy(Ensemble.lat_idx, Ensemble.lon_idx)
+    Ensemble.temp_dest = model.model_copy(Ensemble.lat_idx, Ensemble.lon_idx)
 
     # Init chain
     phic = np.reshape(
@@ -510,27 +512,8 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
         )
         phip = transform_space(phip.T, "to_normal").T
 
-        # write perturbed forcing
-        model.model_forcing_wrt(forcing_mcmcstep, temp_dest, Ensemble.step)
-        # Write init conditions or dump file from previous run if step != 0
-        if cfg.numerical_model in ["FSM2", "SNOWPACK"]:
-            if Ensemble.step != 0:
-                model.write_dump(init_conditions, temp_dest)
-            # create open loop simulation
-            model.model_run(temp_dest)
-            # read model outputs
-            state_tmp, dump_tmp = model.model_read_output(
-                temp_dest, Ensemble.step
-            )
-
-        elif cfg.numerical_model in ["FSM2mem", "dIm", "snow17"]:
-            # state at the end of the previous window (also dIm, snow17)
-            if Ensemble.step != 0:
-                state_tmp, dump_tmp = model.model_run(
-                    forcing_mcmcstep, init_conditions
-                )
-            else:
-                state_tmp, dump_tmp = model.model_run(forcing_mcmcstep)
+        # as the members of the ensemble (restart files, SMRT...)
+        state_tmp, _ = Ensemble._run_model(forcing_mcmcstep, init_conditions)
 
         mcmc_step_simulations = get_predictions([state_tmp], cfg.var_to_assim)
         _, predicted_step, _ = tidy_obs_pred_rcov(
@@ -577,7 +560,9 @@ def mcmc(Ensemble, observations_sbst_masked, R, chain_len, adaptive, histcov):
                     Cp = ct.cov_nearest(Cp, method="clipped")
     # Clean tmp directory
     try:
-        shutil.rmtree(os.path.split(temp_dest)[0], ignore_errors=True)
+        shutil.rmtree(
+            os.path.split(Ensemble.temp_dest)[0], ignore_errors=True
+        )
     except TypeError:
         pass
     printstr = "mcmc done, adaptive=%s, acceptance rate=%4.2f" % (
@@ -643,7 +628,7 @@ def AI_mcmc(
         nll, sd = gp_emul.predict(phip, return_std=True)
 
         Up = neglogpost(nll, phip, SD0, m0)
-        mh = min(1.0, float(np.exp(-Up + Uc)))
+        mh = min(1.0, np.exp(-Up + Uc).item())
         u = np.random.rand()
         accept = mh > u
         if accept:
@@ -718,29 +703,9 @@ def gp_emulator(X_train, y_train):
 
 def bootstrapping(weights):
 
-    weights = np.asarray(weights)
-
-    # Sort weights and positions
-    sorted_index = np.argsort(-weights)
-    weights_sorted = -np.sort(-weights)
-
-    w_sc = np.cumsum(weights_sorted)
-
-    # Init results vector
+    # N independent draws, each particle with probability equal to its weight
     N = len(weights)
-    indexes = np.empty(N, dtype=int)
-
-    for j in range(N):
-
-        u = np.random.rand()
-        d = u - w_sc
-        here = d == max(d[d < 0])
-
-        # HACK: there is a small chance of len(here) > 2.
-        # included np.random.choice to select randomlly if that happens
-        indexes[j] = np.random.choice(sorted_index[here])
-
-    return indexes
+    return np.random.choice(N, size=N, p=weights)
 
 
 def residual_resample(weights):
@@ -857,21 +822,17 @@ def systematic_resample(weights):
 
 def resampled_indexes(weights):
     """
-    Parameters
-    ----------
-    weights : TYPE
-        DESCRIPTION.
-
-    Returns
-    -------
-    indexes : TYPE
-        DESCRIPTION.
-
+    Indexes of the members that go on in the next DA window
+    (resampling_algorithm). All of them if they have the same weight.
     """
 
     resampling_algorithm = cfg.resampling_algorithm
 
-    if resampling_algorithm == "stratified_resample":
+    if resampling_algorithm == "no_resampling" or np.all(
+        weights == weights[0]
+    ):
+        indexes = np.arange(0, len(weights), 1, dtype=int)
+    elif resampling_algorithm == "stratified_resample":
         indexes = stratified_resample(weights)
     elif resampling_algorithm == "residual_resample":
         indexes = residual_resample(weights)
@@ -879,8 +840,6 @@ def resampled_indexes(weights):
         indexes = bootstrapping(weights)
     elif resampling_algorithm == "systematic_resample":
         indexes = systematic_resample(weights)
-    elif resampling_algorithm == "no_resampling":
-        indexes = np.arange(0, len(weights), 1, dtype=int)
     return indexes
 
 
@@ -939,35 +898,6 @@ def tidy_predictions(predicted, mask):
     predicted_sf = np.ndarray.transpose(predicted_sf)
 
     return predicted_sf
-
-
-def get_posterior_vars(list_state, var_to_assim, wgth):
-
-    predicted = get_predictions(list_state, var_to_assim)
-    posterior = []
-    for n in range(len(var_to_assim)):
-
-        posterior_tmp = np.vstack(predicted[n])
-        posterior_tmp = np.average(posterior_tmp, axis=0, weights=wgth)
-        posterior.append(posterior_tmp)
-
-    return posterior
-
-
-def get_OL_vars(Ensemble, var_to_assim):
-
-    OL = []
-
-    OL_state = Ensemble.origin_state.copy()
-
-    for var in var_to_assim:
-
-        assim_idx = res.get_var_state_position(var)
-        OL_tmp = OL_state.iloc[:, assim_idx].to_numpy()
-
-        OL.append(OL_tmp)
-
-    return OL
 
 
 def transform_space(parameters, trans_direction, pert_stra=False, vari=False):
@@ -1055,6 +985,77 @@ def get_parameters(Ensemble, j):
     return param_arr
 
 
+def posterior_shape(Ensemble, timestep=0):
+    """
+    Mean and standard deviation of the posterior of each perturbation
+    parameter, in normal space: {variable: (mean, sd)}. The parameters only
+    change with the timestep of the window with add_dynamic_noise.
+    """
+    noise = Ensemble.noise_iter
+    if cfg.da_algorithm in ["IES-MCMC_AI", "IES-MCMC"]:
+        noise = Ensemble.noise_mcmc  # sample of the chain
+
+    shape = {}
+    for var, strategy in zip(
+        cfg.vars_to_perturbate, cfg.perturbation_strategy
+    ):
+        values = np.array([[member[var][timestep] for member in noise]])
+        values = transform_space(
+            values, "to_normal", pert_stra=strategy, vari=var
+        )
+        stats = DescrStatsW(values[0], weights=Ensemble.wgth)
+        shape[var] = stats.mean, stats.std
+    return shape
+
+
+def kalman_iterations(Ensemble, step, max_iterations, train=False):
+    """
+    Update the parameters with the ensemble Kalman methods and run the members
+    with them, max_iterations times (1: ES, EnKF). With train, the parameters
+    and predictions of every iteration are stored for the MCMC. Returns the
+    observations, their errors and mask, and the last parameters.
+    """
+    for j in range(max_iterations):
+
+        # Get ensemble of predictions
+        predicted = get_predictions(Ensemble.state_membres, cfg.var_to_assim)
+
+        if j == 0:
+            observations_sbst_masked, predicted, r_cov, mask = (
+                tidy_obs_pred_rcov(
+                    predicted,
+                    Ensemble.observations,
+                    Ensemble.errors,
+                    ret_mask=True,
+                )
+            )
+        else:
+            predicted = tidy_predictions(predicted, mask)
+
+        # get parameters
+        param_array = get_parameters(Ensemble, j)
+
+        if train:
+            Ensemble.store_train_data(param_array, predicted, j)
+
+        # translate lognormal variables to normal distribution
+        param_array = transform_space(param_array, "to_normal")
+
+        updated_pars = ens_klm(
+            param_array,
+            observations_sbst_masked,
+            predicted,
+            max_iterations,  # alpha
+            r_cov,
+        )
+
+        updated_pars = transform_space(updated_pars, "from_normal")
+
+        Ensemble.iter_update(step, updated_pars, create=True, iteration=j)
+
+    return observations_sbst_masked, r_cov, mask, updated_pars
+
+
 def implement_assimilation(Ensemble, step):
 
     vars_to_perturbate = cfg.vars_to_perturbate
@@ -1071,15 +1072,11 @@ def implement_assimilation(Ensemble, step):
     observations = Ensemble.observations
 
     # implement assimilation
-    if da_algorithm == "PBS":
+    if da_algorithm in ["PBS", "PF"]:
+        # The posterior is the prior ensemble with weights
+        Ensemble.iter_update(create=False)
         # Check if there are observations to assim, or all weitgs = 1
-        if np.isnan(Ensemble.observations).all():
-
-            Result["resampled_particles"] = np.arange(Ensemble.members)
-
-            pass
-
-        else:
+        if not np.isnan(Ensemble.observations).all():
 
             predicted = get_predictions(list_state, var_to_assim)
 
@@ -1099,47 +1096,7 @@ def implement_assimilation(Ensemble, step):
                 )
                 Ensemble.lowNeff = True
 
-            else:
-                Ensemble.lowNeff = False
-
             Ensemble.wgth = wgth
-
-            resampled_particles = resampled_indexes(wgth)
-            Result["resampled_particles"] = resampled_particles
-
-    elif da_algorithm == "PF":
-        if np.isnan(Ensemble.observations).all():
-
-            Result["resampled_particles"] = np.arange(Ensemble.members)
-
-        else:
-
-            predicted = get_predictions(list_state, var_to_assim)
-
-            observations_sbst_masked, predicted, r_cov = tidy_obs_pred_rcov(
-                predicted, observations, errors
-            )
-
-            wgth, Neff = pbs(observations_sbst_masked, predicted, r_cov)
-
-            if Neff / Ensemble.members < cfg.Neffthrs:
-                print(
-                    "Low Neff ({Neff}) found at cell: Lat:{lat}, Lon:{lon}".format(
-                        lat=Ensemble.lat_idx,
-                        lon=Ensemble.lon_idx,
-                        Neff=int(Neff),
-                    )
-                )
-                Ensemble.lowNeff = True
-
-            else:
-                Ensemble.lowNeff = False
-
-            Ensemble.wgth = wgth
-
-            resampled_particles = resampled_indexes(wgth)
-
-            Result["resampled_particles"] = resampled_particles
 
     elif da_algorithm == "ProPBS":
         # Check if there are observations to assim, or all weitgs = 1
@@ -1191,13 +1148,8 @@ def implement_assimilation(Ensemble, step):
                         )
                     break
 
-                resampled_particles = resampled_indexes(wgth)
-                Ensemble.resample(resampled_particles, do_res=j != 0)
-
-                # resampled parameters of this proposal (normal space). Not
-                # get_parameters: resample does not resample noise_iter
-                # (the proposal of the iterations j > 0) for ProPBS
-                thetaprop = proposal[:, resampled_particles]
+                # resampled parameters of this proposal (normal space)
+                thetaprop = proposal[:, systematic_resample(wgth)]
                 diversity = Neff / Ensemble.members
                 # Calculate the mean vector of the proposed parameter ensemble
                 thetapropm = np.mean(thetaprop, axis=1)
@@ -1352,148 +1304,26 @@ def implement_assimilation(Ensemble, step):
                 if not doadapt:
                     break
             Ensemble.update_iter_restarts()
-    elif da_algorithm in ["EnKF", "IEnKF"]:
-        if da_algorithm == "EnKF":
+    elif da_algorithm in ["EnKF", "IEnKF", "ES", "IES"]:
 
+        if da_algorithm in ["EnKF", "ES"]:
             max_iterations = 1
 
         if np.isnan(Ensemble.observations).all():
-
             Ensemble.iter_update(create=False)
-            pass
-
         else:
-            for j in range(max_iterations):
-
-                list_state = Ensemble.state_membres
-
-                # Get ensemble of predictions
-                predicted = get_predictions(list_state, var_to_assim)
-
-                if j == 0:
-                    observations_sbst_masked, predicted, r_cov, mask = (
-                        tidy_obs_pred_rcov(
-                            predicted, observations, errors, ret_mask=True
-                        )
-                    )
-                else:
-                    predicted = tidy_predictions(predicted, mask)
-
-                # get parameters
-                param_array = get_parameters(Ensemble, j)
-
-                # translate lognormal variables to normal distribution
-                param_array = transform_space(param_array, "to_normal")
-
-                alpha = max_iterations
-                updated_pars = ens_klm(
-                    param_array,
-                    observations_sbst_masked,
-                    predicted,
-                    alpha,
-                    r_cov,
-                )
-
-                updated_pars = transform_space(updated_pars, "from_normal")
-
-                Ensemble.iter_update(
-                    step, updated_pars, create=True, iteration=j
-                )
-            Ensemble.update_iter_restarts()
-    elif da_algorithm in ["ES", "IES"]:
-
-        if da_algorithm == "ES":
-
-            max_iterations = 1
-
-        if np.isnan(Ensemble.observations).all():
-
-            Ensemble.iter_update(create=False)
-
-            pass
-
-        else:
-            for j in range(max_iterations):
-
-                list_state = Ensemble.state_membres
-
-                # Get ensemble of predictions
-                predicted = get_predictions(list_state, var_to_assim)
-
-                if j == 0:
-                    observations_sbst_masked, predicted, r_cov, mask = (
-                        tidy_obs_pred_rcov(
-                            predicted, observations, errors, ret_mask=True
-                        )
-                    )
-                else:
-                    predicted = tidy_predictions(predicted, mask)
-
-                # get parameters
-                param_array = get_parameters(Ensemble, j)
-
-                # translate lognormal variables to normal distribution
-                param_array = transform_space(param_array, "to_normal")
-
-                alpha = max_iterations
-                updated_pars = ens_klm(
-                    param_array,
-                    observations_sbst_masked,
-                    predicted,
-                    alpha,
-                    r_cov,
-                )
-
-                updated_pars = transform_space(updated_pars, "from_normal")
-
-                Ensemble.iter_update(
-                    step, updated_pars, create=True, iteration=j
-                )
+            kalman_iterations(Ensemble, step, max_iterations)
             Ensemble.update_iter_restarts()
     elif da_algorithm == "PIES":
         if np.isnan(Ensemble.observations).all():
 
             Ensemble.iter_update(create=False)
-            Result["resampled_particles"] = np.arange(Ensemble.members)
             pass
 
         else:
-            for j in range(max_iterations):
-
-                list_state = Ensemble.state_membres
-
-                # Get ensemble of predictions
-                predicted = get_predictions(list_state, var_to_assim)
-
-                if j == 0:
-                    observations_sbst_masked, predicted, r_cov, mask = (
-                        tidy_obs_pred_rcov(
-                            predicted, observations, errors, ret_mask=True
-                        )
-                    )
-                else:
-                    predicted = tidy_predictions(predicted, mask)
-
-                # get parameters
-                param_array = get_parameters(Ensemble, j)
-
-                # translate lognormal variables to normal distribution
-                param_array = transform_space(param_array, "to_normal")
-
-                alpha = max_iterations
-                updated_pars = ens_klm(
-                    param_array,
-                    observations_sbst_masked,
-                    predicted,
-                    alpha,
-                    r_cov,
-                )
-
-                updated_pars = transform_space(updated_pars, "from_normal")
-
-                Ensemble.iter_update(
-                    step, updated_pars, create=True, iteration=j
-                )
+            observations_sbst_masked, r_cov, mask, updated_pars = (
+                kalman_iterations(Ensemble, step, max_iterations)
+            )
             Ensemble.update_iter_restarts()
             list_state = Ensemble.state_membres
             predicted = get_predictions(list_state, var_to_assim)
@@ -1528,64 +1358,20 @@ def implement_assimilation(Ensemble, step):
                 )
                 Ensemble.lowNeff = True
 
-            else:
-                Ensemble.lowNeff = False
-
             Ensemble.wgth = wgth
-
-            resampled_particles = resampled_indexes(wgth)
-            Result["resampled_particles"] = resampled_particles
 
     elif da_algorithm in ["IES-MCMC"]:
         if np.isnan(Ensemble.observations).all():
 
             Ensemble.iter_update(create=False)
             # No observations: the posterior is the prior
-            post_sample = get_parameters(Ensemble, 0)
+            Ensemble.noise_mcmc = Ensemble.noise.copy()
             Ensemble.state_members_mcmc = Ensemble.state_membres.copy()
-            pass
 
         else:
-            for j in range(max_iterations):
-
-                list_state = Ensemble.state_membres
-
-                # Get ensemble of predictions
-                predicted = get_predictions(list_state, var_to_assim)
-
-                if j == 0:
-                    observations_sbst_masked, predicted, r_cov, mask = (
-                        tidy_obs_pred_rcov(
-                            predicted, observations, errors, ret_mask=True
-                        )
-                    )
-                else:
-                    predicted = tidy_predictions(predicted, mask)
-
-                # get prior
-                param_array = get_parameters(Ensemble, j)
-
-                # Store parameters for gaussian process regresion
-
-                Ensemble.store_train_data(param_array, predicted, j)
-
-                # translate lognormal variables to normal distribution
-                param_array = transform_space(param_array, "to_normal")
-
-                alpha = max_iterations
-                updated_pars = ens_klm(
-                    param_array,
-                    observations_sbst_masked,
-                    predicted,
-                    alpha,
-                    r_cov,
-                )
-
-                updated_pars = transform_space(updated_pars, "from_normal")
-
-                Ensemble.iter_update(
-                    step, updated_pars, create=True, iteration=j
-                )
+            observations_sbst_masked, r_cov, _, _ = kalman_iterations(
+                Ensemble, step, max_iterations, train=True
+            )
             # Run the MCMC
             accepted, mcmc_storage = mcmc(
                 Ensemble,
@@ -1621,51 +1407,13 @@ def implement_assimilation(Ensemble, step):
 
             Ensemble.iter_update(create=False)
             # No observations: the posterior is the prior
-            post_sample = get_parameters(Ensemble, 0)
+            Ensemble.noise_mcmc = Ensemble.noise.copy()
             Ensemble.state_members_mcmc = Ensemble.state_membres.copy()
-            pass
 
         else:
-            for j in range(max_iterations):
-
-                list_state = Ensemble.state_membres
-
-                # Get ensemble of predictions
-                predicted = get_predictions(list_state, var_to_assim)
-
-                if j == 0:
-                    observations_sbst_masked, predicted, r_cov, mask = (
-                        tidy_obs_pred_rcov(
-                            predicted, observations, errors, ret_mask=True
-                        )
-                    )
-                else:
-                    predicted = tidy_predictions(predicted, mask)
-
-                # get prior
-                param_array = get_parameters(Ensemble, j)
-
-                # Store parameters for gaussian process regresion
-
-                Ensemble.store_train_data(param_array, predicted, j)
-
-                # translate lognormal variables to normal distribution
-                param_array = transform_space(param_array, "to_normal")
-
-                alpha = max_iterations
-                updated_pars = ens_klm(
-                    param_array,
-                    observations_sbst_masked,
-                    predicted,
-                    alpha,
-                    r_cov,
-                )
-
-                updated_pars = transform_space(updated_pars, "from_normal")
-
-                Ensemble.iter_update(
-                    step, updated_pars, create=True, iteration=j
-                )
+            observations_sbst_masked, r_cov, mask, _ = kalman_iterations(
+                Ensemble, step, max_iterations, train=True
+            )
             # MCMC starting point
             list_state = Ensemble.state_membres
 
@@ -1673,10 +1421,10 @@ def implement_assimilation(Ensemble, step):
             predicted = get_predictions(list_state, var_to_assim)
             predicted = tidy_predictions(predicted, mask)
 
-            # get prior
-            param_array = get_parameters(Ensemble, j)
+            # get the updated parameters, those of these predictions
+            param_array = get_parameters(Ensemble, max_iterations)
 
-            Ensemble.store_train_data(param_array, predicted, j + 1)
+            Ensemble.store_train_data(param_array, predicted, max_iterations)
 
             # Start MCMC
             starting_parameters = np.concatenate(
@@ -1723,68 +1471,9 @@ def implement_assimilation(Ensemble, step):
     else:
         raise Exception("Assim not implemented")
 
-    # get perturbations
-
-    for cont, var_p in enumerate(vars_to_perturbate):
-
-        # Get perturbation parameters"""
-
-        if cfg.da_algorithm in ["PF", "PBS"]:
-
-            noise_ens_temp = [
-                Ensemble.noise[x][var_p] for x in range(len(Ensemble.noise))
-            ]
-            noise_ens_temp = np.vstack(noise_ens_temp)
-
-            noise_ens_temp = transform_space(
-                noise_ens_temp[:, 0][np.newaxis, :],
-                "to_normal",
-                pert_stra=cfg.perturbation_strategy[cont],
-                vari=var_p,
-            )
-
-            d1 = DescrStatsW(np.squeeze(noise_ens_temp), weights=Ensemble.wgth)
-            noise_tmp_avg = d1.mean
-            noise_tmp_sd = d1.std
-        elif cfg.da_algorithm in [
-            "EnKF",
-            "IEnKF",
-            "ProPBS",
-            "AdaPBS",
-            "ES",
-            "IES",
-            "PIES",
-        ]:
-            noise_ens_temp = [
-                Ensemble.noise_iter[x][var_p]
-                for x in range(len(Ensemble.noise_iter))
-            ]
-            noise_ens_temp = np.vstack(noise_ens_temp)
-
-            noise_ens_temp = transform_space(
-                noise_ens_temp[:, 0][np.newaxis, :],
-                "to_normal",
-                pert_stra=cfg.perturbation_strategy[cont],
-                vari=var_p,
-            )
-
-            d1 = DescrStatsW(np.squeeze(noise_ens_temp), weights=Ensemble.wgth)
-            noise_tmp_avg = d1.mean
-            noise_tmp_sd = d1.std
-
-        elif cfg.da_algorithm in ["IES-MCMC_AI", "IES-MCMC"]:
-
-            noise_ens_temp = transform_space(post_sample, "to_normal")[cont, :]
-            d1 = DescrStatsW(noise_ens_temp, weights=Ensemble.wgth)
-            noise_tmp_avg = d1.mean
-            noise_tmp_sd = d1.std
-
-            noise_tmp_avg = np.repeat(noise_tmp_avg, Ensemble.forcing.shape[0])
-            noise_tmp_sd = np.repeat(noise_tmp_sd, Ensemble.forcing.shape[0])
-        else:
-            raise Exception("Assim algo not implemented")
-
-        Result[var_p + "_noise_mean"] = noise_tmp_avg
-        Result[var_p + "_noise_sd"] = noise_tmp_sd
+    # Perturbation parameters
+    for var_p, (mean, sd) in posterior_shape(Ensemble).items():
+        Result[var_p + "_noise_mean"] = mean
+        Result[var_p + "_noise_sd"] = sd
 
     return Result

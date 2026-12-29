@@ -94,9 +94,6 @@ def cell_assimilation(lat_idx, lon_idx):
     dates_obs = ifn.get_dates_obs()
     observations, errors = ifn.obs_array(dates_obs, lat_idx, lon_idx)
 
-    if isinstance(observations, str):  # check if masked
-        return None
-
     time_dict = ifn.simulation_steps(observations, dates_obs)
 
     # If the cell has no valid observations, run the open-loop simulation
@@ -196,30 +193,6 @@ def cell_assimilation(lat_idx, lon_idx):
             res.store_sim(
                 mcmc_stat, Ensemble, time_dict, step, MCMC=True
             )
-
-        # If redraw, calculate the postrior shape
-        if cfg.redraw_prior:
-            Ensemble.posterior_shape()
-
-        # Resample if filtering
-        if cfg.da_algorithm in ["PF", "PBS"]:
-            Ensemble.resample(step_results["resampled_particles"])
-        # Optionally, creating new parameters per season (after resampling)
-        if (
-            cfg.da_algorithm
-            in [
-                "PBS",
-                "ProPBS",
-                "AdaPBS",
-                "ES",
-                "IES",
-                "PIES",
-                "IES-MCMC",
-                "IES-MCMC_AI",
-            ]
-            and cfg.da_DAW is None
-        ):
-            Ensemble.season_rejuvenation()
 
     # Store OL
     res.storeOL(OL_Sim, Ensemble, observations_sbst, time_dict, step)

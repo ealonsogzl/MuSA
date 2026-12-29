@@ -38,8 +38,12 @@ def layer_columns():
     )
 
 
-def run_SMRT(rows, statedataframe, k):
+def run_SMRT(rows, statedataframe, forcing):
 
+    # parameters of the cell (constants.py or the forcing files)
+    k = forcing["k"].values[0]
+    fcly = float(forcing["fcly"].values[0])
+    fsnd = float(forcing["fsnd"].values[0])
     results_list = []
     sensor = su.get_sensor()
     names = su.column_names(sensor)  # also without observation rows
@@ -73,8 +77,9 @@ def run_SMRT(rows, statedataframe, k):
         tsnow = tsnow[~np.isnan(rhosnw)]
         rhosnw = rhosnw[~np.isnan(rhosnw)]
 
-        # Soil temperature (the substrate takes the top layer)
-        Tsoil = statedataframe[_columns("Tsoil", N_SOIL)].values[row]
+        # Temperature and total water of the top soil layer
+        Tsoil = float(statedataframe["Tsoil1"].values[row])
+        Vsmc = float(statedataframe["Vsmc1"].values[row])
 
         # prepare inputs
         thickness = list(Dsnw)
@@ -82,7 +87,13 @@ def run_SMRT(rows, statedataframe, k):
         temperature = tsnow
         density = rhosnw
 
-        substrate = su.make_substrate(sensor, temperature=Tsoil[0])
+        substrate = su.make_substrate(
+            sensor,
+            temperature=Tsoil,
+            water=Vsmc,
+            sand=fsnd,
+            clay=fcly,
+        )
 
         # SMRT requires the temperature of snow layer to be 273.15
         # or higher if there is liquid water in the snowpack. Since we are in

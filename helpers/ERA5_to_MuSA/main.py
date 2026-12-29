@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Small application to download data from ERA5_land ready to be used by MuSA,
-using Google Earth Engine. To use it you need to have the GEE API installed
-and to be authenticated.
+Small application to download data from ERA5-Land ready to be used by MuSA,
+from the Copernicus Climate Data Store (CDS). To use it you need the official
+API (pip install "cdsapi>=0.7.7"), your key in ~/.cdsapirc and to accept the
+licence of the dataset in its web page:
+https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land-timeseries
 
 It creates a flat netcdf. Dimensions: (time x 1 x number of locations)
 
 Author: Esteban Alonso González - alonsoe@ipe.csic.es
 """
-import ee
+import cdsapi
 import myfuns as myf
 
 # forcing name
@@ -30,31 +32,23 @@ era_lat = [64.266]
 # ------- Hopefully it will not be necessary to touch under this line ------- #
 ###
 
-# Create netcdf
-myf.init_netcdf(nc_name, era_lon, era_lat, i_date, f_date)
-
-# Initialize the library.
-ee.Initialize()
-
-# Import the ERA5_LAND collection.
-era5_land = ee.ImageCollection("ECMWF/ERA5_LAND/HOURLY")
-
-# Separate dates in seq years to avoid EEException: User memory limit exceeded.
-dates = myf.seq_dates(i_date, f_date)
-
 # Check if same n of lat & lon
 if len(era_lon) != len(era_lat):
     raise Exception('check coordinates')
 
-# Loop over coordinates
+# Create netcdf
+myf.init_netcdf(nc_name, era_lon, era_lat, i_date, f_date)
+
+# Initialize the library.
+client = cdsapi.Client()
+
+# Loop over coordinates (the CDS asks not to send requests in parallel)
 for n in range(len(era_lon)):
 
     print("Solving cell: " + str(n+1)+" of " + str(len(era_lon)))
-    # Construct a point from coordinates.
-    era_poi = ee.Geometry.Point([era_lon[n], era_lat[n]])
 
-    # get pandas df form GEE
-    era5df = myf.fromGEE_to_df(dates, era5_land, era_poi)
+    # get pandas df from the CDS
+    era5df = myf.fromCDS_to_df(client, era_lon[n], era_lat[n], i_date, f_date)
 
     # prepare columns for MuSA
     MuSA_era5 = myf.format_forz(era5df)

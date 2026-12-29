@@ -9,6 +9,7 @@ Author: Esteban Alonso González - alonsoe@ipe.csic.es
 
 from concurrent.futures import ProcessPoolExecutor, TimeoutError
 from concurrent.futures.process import BrokenProcessPool
+from functools import lru_cache
 import glob
 import os
 import sys
@@ -33,6 +34,7 @@ if cfg.MPI:
 import re
 import subprocess
 import gc
+import threading
 import time
 
 
@@ -41,6 +43,46 @@ def pre_cheks():
     This function is a kind of helper, which tries to find problems in
     the configuration (it will be improved with time).
     """
+    options = {
+        "implementation": (
+            "point_scale",
+            "distributed",
+            "Spatial_propagation",
+        ),
+        "parallelization": ("sequential", "multiprocessing", "HPC.array"),
+        "da_algorithm": (
+            "PF",
+            "EnKF",
+            "IEnKF",
+            "PBS",
+            "ES",
+            "IES",
+            "deterministic_OL",
+            "IES-MCMC_AI",
+            "IES-MCMC",
+            "AdaPBS",
+            "ProPBS",
+            "PIES",
+        ),
+        "resampling_algorithm": (
+            "bootstrapping",
+            "residual_resample",
+            "stratified_resample",
+            "systematic_resample",
+            "no_resampling",
+        ),
+    }
+    for name, values in options.items():
+        if getattr(cfg, name) not in values:
+            raise Exception(
+                "{} must be one of {}, not {!r}".format(
+                    name, ", ".join(values), getattr(cfg, name)
+                )
+            )
+
+    if not glob.glob(os.path.join(cfg.nc_forcing_path, "*.nc")):
+        raise Exception("Forcing files not found in " + cfg.nc_forcing_path)
+
     if (
         cfg.implementation == "Spatial_propagation"
         and cfg.da_algorithm in ("ES", "EnKF")
@@ -60,6 +102,73 @@ def pre_cheks():
             "sequence); it did nothing with " + str(cfg.parallelization)
         )
 
+    if (
+        cfg.resampling_algorithm != "no_resampling"
+        and cfg.da_algorithm
+        not in ("PF", "PBS", "PIES", "ProPBS", "deterministic_OL")
+    ):
+        print(
+            "resampling_algorithm does nothing with {}: all its members have "
+            "the same weight (only PF, PBS, PIES and ProPBS give "
+            "weights)".format(cfg.da_algorithm)
+        )
+
+    # the covariance of the parameters needs more particles than parameters
+    particles = cfg.ensemble_members
+    if cfg.da_algorithm == "AdaPBS":  # it only uses the best ones
+        particles = int(np.round(cfg.Neffthrs * particles))
+    if (
+        cfg.da_algorithm in ("AdaPBS", "ProPBS", "PIES")
+        and particles <= len(cfg.vars_to_perturbate)
+    ):
+        raise Exception(
+            "{} needs more ensemble_members: {} particles (Neffthrs * "
+            "ensemble_members with AdaPBS) are not enough for the covariance "
+            "of {} vars_to_perturbate".format(
+                cfg.da_algorithm, particles, len(cfg.vars_to_perturbate)
+            )
+        )
+
+    if (
+        cfg.da_algorithm == "PF"
+        and cfg.resampling_algorithm == "no_resampling"
+    ):
+        print(
+            'PF with resampling_algorithm = "no_resampling": the observations '
+            "do not change the states of the next DA windows. To run it as a "
+            'filter use another resampling_algorithm, with "prior" or '
+            '"posterior" in DAW_parameters (with "keep" they collapse)'
+        )
+
+    # The repeated members have the same parameters, and these algorithms
+    # need their covariance
+    if "keep" in cfg.DAW_parameters and (
+        cfg.da_algorithm == "AdaPBS"  # it always resamples
+        or (
+            cfg.da_algorithm in ("ProPBS", "PIES")
+            and cfg.resampling_algorithm != "no_resampling"
+        )
+    ):
+        print(
+            '{} with "keep" in DAW_parameters: the resampling can leave all '
+            "the members with the same parameters. If the run stops with "
+            '"Singular matrix", or never finishes (AdaPBS), use "prior" or '
+            '"posterior"'.format(cfg.da_algorithm)
+        )
+
+    if cfg.filter_DAW is not None and cfg.da_algorithm not in (
+        "PF",
+        "EnKF",
+        "IEnKF",
+        "deterministic_OL",
+    ):
+        raise Exception(
+            "filter_DAW is only for the filters (PF, EnKF and IEnKF), {} "
+            "always uses the whole season: set filter_DAW = None".format(
+                cfg.da_algorithm
+            )
+        )
+
     if cfg.load_prev_run and cfg.implementation == "Spatial_propagation":
         raise Exception(
             "Disable Spatial_propagation if load_prev_run is "
@@ -69,6 +178,28 @@ def pre_cheks():
         )
     if cfg.timeout and cfg.MPI:
         warnings.warn("timeout is ignored with MPI")
+
+    member_processes = getattr(cfg, "member_processes", None)
+    if member_processes is not None:
+        if not isinstance(member_processes, int) or member_processes < 1:
+            raise Exception(
+                "member_processes must be None or an integer >= 1, not "
+                + repr(member_processes)
+            )
+        if cfg.MPI and member_processes > 1:
+            warnings.warn(
+                "member_processes is ignored with MPI: the members run in "
+                "the process of each cell"
+            )
+
+    streams = getattr(cfg, "SMRT_n_max_stream", None)
+    if streams is not None and (
+        isinstance(streams, bool) or not isinstance(streams, int) or streams < 2
+    ):
+        raise Exception(
+            "SMRT_n_max_stream must be None or an integer >=2, not "
+            + repr(streams)
+        )
 
     if cfg.ensemble_members < 2 and cfg.da_algorithm != "deterministic_OL":
         raise Exception(
@@ -121,9 +252,12 @@ def pre_cheks():
             "also the DA_Results columns of the errors)"
         )
 
-    if len(cfg.season_rejuvenation) != len(cfg.vars_to_perturbate):
+    if len(cfg.DAW_parameters) != len(cfg.vars_to_perturbate) or not set(
+        cfg.DAW_parameters
+    ) <= {"keep", "prior", "posterior"}:
         raise Exception(
-            "season_rejuvenation needs one value per vars_to_perturbate"
+            'DAW_parameters needs one value ("keep", "prior" or "posterior") '
+            "per vars_to_perturbate"
         )
 
     if cfg.implementation == "Spatial_propagation" and len(cfg.c) not in (
@@ -201,12 +335,32 @@ def pre_cheks():
         )
 
     check_obs_times()
+    if cfg.r_cov == "dynamic_error" and cfg.da_algorithm != "deterministic_OL":
+        check_obs_errors()
 
     # dIm and snow17 have no SMRT coupling: run_smrt was silently ignored
     if cfg.run_smrt and import_smrt() is None:
         raise Exception(
             "run_smrt is available with FSM2, FSM2mem and SNOWPACK, not with "
             + cfg.numerical_model
+        )
+
+    # k in all the layers, or k_factor with a k per layer
+    k_layers = getattr(cfg, "SMRT_k_layers", False)
+    if k_layers and cfg.numerical_model != "SNOWPACK":
+        raise Exception(
+            "SMRT_k_layers is only available with SNOWPACK, not with "
+            + cfg.numerical_model
+        )
+    if k_layers and "k" in cfg.vars_to_perturbate:
+        raise Exception(
+            "vars_to_perturbate: use k_factor instead of k with "
+            "SMRT_k_layers = True"
+        )
+    if not k_layers and "k_factor" in cfg.vars_to_perturbate:
+        raise Exception(
+            "vars_to_perturbate: k_factor needs SMRT_k_layers = True (only "
+            "with SNOWPACK); use k instead"
         )
 
     smrt_hour = getattr(cfg, "SMRT_daily_hour", None)
@@ -407,6 +561,24 @@ def downcast_output(output):
     return output
 
 
+def downcast_forcing(forcing_df):
+    """
+    Save some space in a table of forcing. The variables and the parameters
+    stay at least as float32: numba does not support float16 (e.g. all the
+    temperatures multiple of 0.5 K), and a column of zeros as uint8 overflows
+    when it is multiplied by dt. The date columns can be small integers.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        forcing_df = pdc.downcast(forcing_df, numpy_dtypes_only=True)
+
+    for name in forcing_df.columns.difference(["year", "month", "day",
+                                               "hours"]):
+        if forcing_df[name].dtype not in (np.float32, np.float64):
+            forcing_df[name] = forcing_df[name].astype(np.float32)
+    return forcing_df
+
+
 def second_order(state, year, month, day, hour):
     """
     DAsord: add the variables cfg.DAord_names to a model output with
@@ -476,7 +648,7 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
         # Windows supports at most 61 workers
         max_workers=min(nprocess, 61) if os.name == "nt" else nprocess,
         mp_context=mp.get_context(),  # spawn, see main.py
-        initializer=set_forcing_block,
+        initializer=_cell_process_init,
         initargs=initargs,
     )
     try:
@@ -497,6 +669,22 @@ def pool_wrap(func, inputs, nprocess, timeout=None, tasks_per_process=4):
         raise
     executor.shutdown(wait=True)
     return results
+
+
+def exit_with_parent():
+    """
+    Pool initializer: exit when the process that owns the pool ends, also if
+    it is killed. Nothing else would stop this one, and it keeps its memory.
+    """
+    parent = mp.parent_process()
+    threading.Thread(
+        target=lambda: (parent.join(), os._exit(1)), daemon=True
+    ).start()
+
+
+def _cell_process_init(*args):
+    exit_with_parent()
+    set_forcing_block(*args)
 
 
 class CellTask:
@@ -693,10 +881,55 @@ def check_obs_times():
         )
 
 
-def obs_array(dates_obs, lat_idx, lon_idx):
+def active_cells():
+    """Cells to run (lat, lon): where the mask is 1, or all without mask."""
+    shape = get_dims()
+    if not cfg.nc_maks_path:
+        return np.ones(shape, dtype=bool)
+    with nc.Dataset(cfg.nc_maks_path) as ds:
+        mask = np.ma.filled(ds.variables["mask"][:].astype(float), np.nan)
+    return (mask == 1).reshape(shape)
 
+
+def check_obs_errors():
+    """dynamic_error: stop if an observation to assimilate has no error."""
+    if cfg.implementation == "point_scale":
+        cells, active = (slice(None), *nc_idx()), True
+    else:
+        cells, active = slice(None), active_cells()
+
+    for ncfile in sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc"))):
+        with nc.Dataset(ncfile) as ds:
+            for var, err_var in zip(cfg.obs_var_names, cfg.obs_error_var_names):
+                if var not in ds.variables or err_var not in ds.variables:
+                    continue  # obs_array explains the problem
+                observed = ~np.isnan(fill_nan(ds.variables[var][cells]))
+                no_error = np.isnan(fill_nan(ds.variables[err_var][cells]))
+                wrong = np.sum(observed & no_error & active)
+                if wrong:
+                    raise Exception(
+                        "{}: {} observations of {} without error ({} is NaN). "
+                        "With r_cov = 'dynamic_error' every observation needs "
+                        "its error: add it, or remove the observation".format(
+                            ncfile, wrong, var, err_var
+                        )
+                    )
+
+
+@lru_cache(maxsize=None)
+def _n_obs_dates(ncfile, name):
+    """Number of dates of an observation file."""
+    with nc.Dataset(ncfile) as ds:
+        return len(ds.variables[name]) if name in ds.variables else 0
+
+
+def obs_array(dates_obs, lat_idx, lon_idx, window=None):
+    """
+    Observations of a cell and their errors in every timestep. With window
+    (first and last date) only the files with dates in it are read, and the
+    other dates are NaN.
+    """
     nc_obs_path = cfg.nc_obs_path
-    mask_file = cfg.nc_maks_path
     obs_var_names = cfg.obs_var_names
     date_ini = cfg.date_ini
     date_end = cfg.date_end
@@ -713,15 +946,6 @@ def obs_array(dates_obs, lat_idx, lon_idx):
     if not files:
         raise Exception("Observation files not found")
 
-    # Check mask
-    if mask_file:
-
-        with nc.Dataset(mask_file) as ds_mask:
-            mask_value = ds_mask.variables["mask"][lat_idx, lon_idx]
-
-        if np.isnan(mask_value):
-            return "Out_of_AOI"
-
     n_times = len(del_t)
     n_vars = len(obs_var_names)
 
@@ -736,7 +960,20 @@ def obs_array(dates_obs, lat_idx, lon_idx):
         error_storage = {err_var: [] for err_var in cfg.obs_error_var_names}
 
     # every file is read once
+    n_read = 0
     for ncfile in files:
+
+        if window is not None:
+            n = _n_obs_dates(ncfile, obs_var_names[0])
+            dates = dates_obs[n_read:n_read + n]
+            n_read += n
+            if n and not any(window[0] <= d <= window[1] for d in dates):
+                for var in obs_var_names:
+                    obs_storage[var].append(np.full(n, np.nan))
+                if r_cov == "dynamic_error":
+                    for err_var in cfg.obs_error_var_names:
+                        error_storage[err_var].append(np.full(n, np.nan))
+                continue
 
         with nc.Dataset(ncfile) as ds:
 
@@ -757,13 +994,7 @@ def obs_array(dates_obs, lat_idx, lon_idx):
             for var in obs_var_names:
 
                 values = ds.variables[var][:, lat_idx, lon_idx]
-
-                if np.ma.is_masked(values):
-                    values = values.filled(np.nan)
-                else:
-                    values = np.ma.getdata(values)
-
-                obs_storage[var].append(np.asarray(values))
+                obs_storage[var].append(fill_nan(values))
 
             # dynamic errors
             if r_cov == "dynamic_error":
@@ -771,18 +1002,18 @@ def obs_array(dates_obs, lat_idx, lon_idx):
                 for err_var in cfg.obs_error_var_names:
 
                     values = ds.variables[err_var][:, lat_idx, lon_idx]
-
-                    if np.ma.is_masked(values):
-                        values = values.filled(np.nan)
-                    else:
-                        values = np.ma.getdata(values)
-
-                    error_storage[err_var].append(np.asarray(values))
+                    error_storage[err_var].append(fill_nan(values))
 
     # final matrices
     for cont, obs_var in enumerate(obs_var_names):
 
         obs_values = np.concatenate(obs_storage[obs_var])
+        if len(obs_values) != len(obs_idx):
+            raise Exception(
+                "{} dates in dates_obs and {} in the observation files".format(
+                    len(obs_idx), len(obs_values)
+                )
+            )
 
         obs_vector = np.full(n_times, np.nan)
         obs_vector[obs_idx] = obs_values
@@ -829,15 +1060,7 @@ def domain_obs_dates():
 
     if key not in _DOMAIN_OBS:
 
-        active = None
-        if cfg.nc_maks_path:
-            with nc.Dataset(cfg.nc_maks_path) as ds:
-                mask = np.ma.filled(
-                    ds.variables["mask"][:].astype(float), np.nan
-                )
-            # active cells as in expand_grid (mask == 1): 0 is not active
-            active = mask == 1
-
+        active = active_cells()
         has_data = []
         files = sorted(glob.glob(os.path.join(cfg.nc_obs_path, "*.nc")))
         try:
@@ -848,9 +1071,7 @@ def domain_obs_dates():
                         values = np.ma.filled(
                             ds.variables[var][:].astype(float), np.nan
                         )  # (time, lat, lon)
-                        finite = np.isfinite(values)
-                        if active is not None:
-                            finite = finite & active
+                        finite = np.isfinite(values) & active
                         finite = finite.reshape(len(finite), -1).any(axis=1)
                         file_data = (
                             finite if file_data is None else file_data | finite
@@ -970,12 +1191,23 @@ _FORCING_CACHE_VERSION = 2
 
 def _forcing_source():
     """What the intermediate forcing was read from (restart_forcing)."""
+    import constants as cnt
+
+    # Parameters of the models, forcing_offset and forcing_multiplier (not the
+    # perturbations). As text: pandas copies the attributes of a table in
+    # every operation
+    constants = {
+        name: value for name, value in vars(cnt).items()
+        if isinstance(value, (int, float)) or name.startswith("forcing_")
+    }
     return (
         _FORCING_CACHE_VERSION,
         cfg.nc_forcing_path, cfg.date_ini, cfg.date_end, cfg.dt,
         cfg.numerical_model,
         cfg.SOIL_T0,  # Tsoil0 of SNOWPACK
         cfg.run_smrt,  # k of SNOWPACK
+        getattr(cfg, "SMRT_k_layers", False),  # k_factor instead of k
+        repr((cfg.forcing_var_names, cfg.param_var_names, constants)),
     )
 
 
@@ -988,8 +1220,8 @@ def read_intermediate_forcing(final_directory, step):
             return forcing_df
         warnings.warn(
             "restart_forcing: intermediate forcing of another forcing, "
-            "period, model, SOIL_T0 or run_smrt (or an older MuSA); reading "
-            "the forcing files"
+            "period, model, SOIL_T0, run_smrt, SMRT_k_layers or constants.py "
+            "(or an older MuSA); reading the forcing files"
         )
     run_file = _run_forcing_file(final_directory)
     if (
@@ -1205,6 +1437,79 @@ def nc_array_forcing(
     return array_nc
 
 
+def read_forcing(lat_idx, lon_idx, variables, parameters):
+    """
+    Forcing table of a cell (before the unit conversion of each model):
+    year, month, day and hours of the simulation, then the variables and the
+    parameters, in the given order.
+
+    variables: column -> key of forcing_var_names. Press_var_name can be
+        "from_DEM" (constant pressure from the DEM; after the Ta column).
+    parameters: column -> default value, used when <column>_var_name is not
+        in param_var_names or the variable is not in the forcing files.
+    """
+
+    def read(nc_var_name):
+        return nc_array_forcing(
+            cfg.nc_forcing_path, lat_idx, lon_idx, nc_var_name,
+            cfg.date_ini, cfg.date_end,
+        )
+
+    names = {
+        column: cfg.forcing_var_names[key] for column, key in variables.items()
+    }
+    param_names = [cfg.param_var_names.get(c + "_var_name") for c in parameters]
+
+    # Open each forcing file once and extract every variable needed
+    cache_forcing_arrays(
+        cfg.nc_forcing_path,
+        lat_idx,
+        lon_idx,
+        [
+            name for name in list(names.values()) + param_names
+            if isinstance(name, str) and name != "from_DEM"
+        ],
+        cfg.date_ini,
+        cfg.date_end,
+    )
+
+    del_t = generate_dates(
+        dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M"),
+        dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M"),
+    )
+    columns = {"year": del_t, "month": del_t, "day": del_t, "hours": del_t}
+
+    for column, name in names.items():
+        if name == "from_DEM":
+            import modules.met_tools as met  # here: circular import
+
+            with nc.Dataset(cfg.dem_path) as dem:
+                topo = dem.variables[cfg.nc_dem_varname][lat_idx, lon_idx]
+            columns[column] = np.full_like(
+                columns["Ta"], met.pres_from_dem(topo)
+            )
+        else:
+            columns[column] = read(name)
+
+    for column, default in parameters.items():
+        try:
+            columns[column] = read(cfg.param_var_names[column + "_var_name"])
+        except KeyError:  # not in param_var_names or not in the files
+            columns[column] = np.repeat(default, len(del_t))
+
+    forcing_df = pd.DataFrame(columns)
+    forcing_df["year"] = forcing_df["year"].dt.year
+    forcing_df["month"] = forcing_df["month"].dt.month
+    forcing_df["day"] = forcing_df["day"].dt.day
+    # with dt < 1 h the hour has decimals (e.g. 13.5)
+    hours = forcing_df["hours"].dt
+    forcing_df["hours"] = hours.hour + hours.minute / 60
+
+    check_forcing_period(len(forcing_df.index), del_t)
+
+    return forcing_df
+
+
 def nc_idx():
 
     lon = cfg.aws_lon
@@ -1278,22 +1583,9 @@ def forcing_check(forcing_df):
 
 
 def expand_grid():
-
-    mask = cfg.nc_maks_path
-
-    n_lats, n_lons = get_dims()
-    grid = np.meshgrid(range(n_lats), range(n_lons))
-    grid = np.array(grid).reshape(2, n_lats * n_lons).T
-
-    if mask:  # If mask exists, return string if masked
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:]
-        mask.close()
-        mask = mask_value.flatten("F")
-
-        grid = grid[mask == 1]
-
-    return grid
+    """(lat_idx, lon_idx) of the cells to run, longitude by longitude."""
+    lons, lats = np.nonzero(active_cells().T)
+    return np.column_stack((lats, lons))
 
 
 def season_window_starts(del_t):
@@ -1307,6 +1599,7 @@ def season_window_starts(del_t):
         (times.day == cfg.season_ini_day)
         & (times.month == cfg.season_ini_month)
         & (times.hour == 0)
+        & (times.minute == 0)  # dt < 1 h
     )
     return np.unique(np.append(0, season_ini_cuts))
 
@@ -1359,11 +1652,11 @@ def simulation_steps(observations, dates_obs):
     if cfg.load_prev_run:
         assimilation_steps = 0
 
-    elif cfg.da_DAW is not None:
+    elif cfg.filter_DAW is not None:
         assimilation_steps = np.arange(
-            cfg.da_DAW - 1,
+            cfg.filter_DAW - 1,
             len(del_t),
-            cfg.da_DAW,
+            cfg.filter_DAW,
         )[:-1]
 
         # Keep only the ends of windows with observations: a window without
@@ -1371,11 +1664,12 @@ def simulation_steps(observations, dates_obs):
         has_observations = np.array(
             [
                 np.any(
-                    (window_obs_idx >= step - cfg.da_DAW)
+                    (window_obs_idx >= step - cfg.filter_DAW)
                     & (window_obs_idx < step)
                 )
                 for step in assimilation_steps
-            ]
+            ],
+            dtype=bool,  # also if empty (filter_DAW > half of the period)
         )
 
         assimilation_steps = assimilation_steps[has_observations]
@@ -1454,9 +1748,7 @@ def run_model_openloop(lat_idx, lon_idx, main_forcing, filename):
         )
     if cfg.run_smrt:
         smrt = import_smrt()
-        state = smrt.run_SMRT(
-            smrt_daily_rows(del_t), state, real_forcing["k"].values[0]
-        )
+        state = smrt.run_SMRT(smrt_daily_rows(del_t), state, real_forcing)
     state.columns = list(model.model_columns)
     state.insert(0, "Date", [x.strftime("%d/%m/%Y-%H:%M") for x in del_t])
 

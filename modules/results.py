@@ -6,8 +6,6 @@ parameters), OL_Sim (open loop) and the ensemble statistics. They are the
 same for every model; only their columns (model.model_columns) change.
 """
 
-import copy
-
 import numpy as np
 import pandas as pd
 from statsmodels.stats.weightstats import DescrStatsW
@@ -101,9 +99,9 @@ def store_sim(
 ):
     """Weighted statistics of the ensemble in a DA window."""
     if MCMC:
-        list_state = copy.deepcopy(Ensemble.state_members_mcmc)
+        list_state = Ensemble.state_members_mcmc
     else:
-        list_state = copy.deepcopy(Ensemble.state_membres)
+        list_state = Ensemble.state_membres
 
     rowIndex = sim_stat["mean"].index[
         time_dict["Assimilation_steps"][step] : time_dict[

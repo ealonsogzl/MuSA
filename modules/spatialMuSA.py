@@ -14,7 +14,6 @@ import numpy as np
 import pandas as pd
 import netCDF4 as nc
 import datetime as dt
-from copy import deepcopy
 from scipy.spatial import distance, cKDTree
 from scipy.sparse import lil_matrix, csc_array, issparse, eye
 try:
@@ -27,8 +26,8 @@ except ImportError:
     # where SuiteSparse/scikit-sparse is not installed.
     sksparse = None
     _CHOLMOD_ERRORS = ()
-from scipy.interpolate import griddata, RegularGridInterpolator
-from scipy.ndimage import rotate
+from scipy.interpolate import griddata
+from scipy.ndimage import map_coordinates
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 
@@ -41,12 +40,12 @@ import constants as cnt
 import modules.filters as flt
 from modules.mds import landmark_MDS
 from modules.internal_class import SnowEnsemble
+from modules.cell_assim import mean_daily
 
 from modules.models import import_model
 
 model = import_model()
 import modules.results as res
-from statsmodels.stats.weightstats import DescrStatsW
 from fnmatch import fnmatchcase
 from modules.threading_utils import threadpool_limits_safe
 
@@ -129,49 +128,30 @@ def fill_nan_arr(array):
     return interp_grid
 
 
-def regrid(data, out_x, out_y):
-    m = max(data.shape[0], data.shape[1])
-    y = np.linspace(0, 1.0 / m, data.shape[0])
-    x = np.linspace(0, 1.0 / m, data.shape[1])
-    interpolating_function = RegularGridInterpolator(
-        (y, x), data.astype("float64")
-    )
+def Sx(dem_arr, north):
+    """
+    Upwind slope index of Winstral: the maximum angle (radians) from each cell
+    to the terrain in the direction the wind comes from (Sx_angle, clockwise
+    from the north), up to Sx_dmax metres. north is 1 if the rows of the DEM go
+    from south to north and -1 if they go from north to south. The cells
+    without terrain upwind take the nearest value.
+    """
+    wind = np.radians(cfg.Sx_angle)
+    # one cell upwind (rounded: cos(90) = 6e-17 is out of the first row)
+    d_row, d_col = np.round([north * np.cos(wind), np.sin(wind)], 9)
+    rows, cols = np.indices(dem_arr.shape)
+    index = np.full(dem_arr.shape, np.nan)
+    for n in range(1, int(cfg.Sx_dmax / cfg.DEM_res) + 1):
+        upwind = map_coordinates(
+            dem_arr,
+            [rows + n * d_row, cols + n * d_col],
+            order=1,
+            cval=np.nan,
+        )
+        angle = np.arctan((upwind - dem_arr) / (n * cfg.DEM_res))
+        index = np.fmax(index, angle)
 
-    yv, xv = np.meshgrid(
-        np.linspace(0, 1.0 / m, out_y), np.linspace(0, 1.0 / m, out_x)
-    )
-
-    return interpolating_function((xv, yv))
-
-
-def Sx(dem_arr):
-    Sx_dmax = cfg.Sx_dmax
-    DEM_res = cfg.DEM_res
-    dmax_grid = int(Sx_dmax / DEM_res)
-
-    rotated_arr = rotate(dem_arr, angle=cfg.Sx_angle - 90, cval=np.nan)
-    wind_field = rotated_arr.copy()
-    wind_field[:] = np.nan
-    for (x, y), Z in np.ndenumerate(rotated_arr):
-
-        zwalk = rotated_arr[x, y + 1 : y + dmax_grid]
-        if len(zwalk) == 0:
-            continue
-        distance = (np.arange(y + 1, y + len(zwalk) + 1) - y) * DEM_res
-        upward_angle = (zwalk - Z) / distance
-        winstral = np.max(np.tan(upward_angle))
-
-        wind_field[x, y] = winstral
-
-    wind_field[np.isnan(wind_field)] = -1
-
-    Sx = rotate(wind_field, angle=-(cfg.Sx_angle - 90), mode="nearest")
-
-    ids = np.where(Sx > 0)
-    Sx = Sx[ids[0].min() : ids[0].max(), ids[1].min() : ids[1].max()]
-    Sx = regrid(Sx, dem_arr.shape[0], dem_arr.shape[1])
-
-    return Sx
+    return fill_nan_arr(index)
 
 
 def get_topo_arr():
@@ -183,8 +163,13 @@ def get_topo_arr():
     dem = nc.Dataset(dem)
 
     dem_arr = dem.variables[nc_dem_varname][:]
-    dem_arr = dem_arr.filled(np.nan)  # from numpy.ma to numpy
+    dem_arr = ifn.fill_nan(dem_arr)  # from numpy.ma to numpy
     dem_arr = fill_nan_arr(dem_arr)
+
+    # The cells of the DEM are those of the forcing, in the same order: do its
+    # rows go to the north (1) or to the south (-1)?
+    lats = ifn.get_dims(return_ncdim=True)[0][:]
+    north = 1 if lats[-1] > lats[0] else -1
 
     # Grid spacing
     dels = 1
@@ -199,8 +184,8 @@ def get_topo_arr():
     slope = np.sqrt(px**2 + py**2)
     slope = np.degrees(np.arctan(slope))
 
-    # aspect
-    aspect = 57.29578 * np.arctan2(py, -px)
+    # aspect: azimuth of the downslope direction (px: from row to row)
+    aspect = np.degrees(np.arctan2(-py, -north * px))
 
     # Diurnal Anisotropic Heat
     amax = 202.500
@@ -239,7 +224,7 @@ def get_topo_arr():
     # winstral wind parameter
 
     try:
-        winstral_sx = Sx(dem_arr)
+        winstral_sx = Sx(dem_arr, north)
     except Exception:
         print("Unable to calculate Sx parameter, assuming flat terrain")
         winstral_sx = np.zeros_like(dem_arr)
@@ -264,8 +249,6 @@ def get_topo_arr():
 
 def calculate_coords():
 
-    mask = cfg.nc_maks_path
-
     if cfg.topo_dict_external:
         topo_dic = ifn.io_read(cfg.topo_dict_external)
     else:
@@ -274,11 +257,8 @@ def calculate_coords():
     topo_dic = {k: v.flatten() for k, v in topo_dic.items()}
     coords = np.array(list(topo_dic.values())).T
 
-    if mask:  # remove cells out of mask
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:].flatten()
-        mask.close()
-        coords = coords[mask_value == 1, :]
+    # remove cells out of mask
+    coords = coords[ifn.active_cells().ravel(), :]
 
     if cfg.dimension_reduction in ["PCA", "LMDS"] and (
         cfg.dim_num > coords.shape[1]
@@ -325,19 +305,6 @@ def save_distance(d, prior_id):
     name_dist = "dist_" + str(prior_id) + ".nc"
     name_dist = os.path.join(spatial_propagation_storage_path, name_dist)
 
-    """
-    if mask:  # remove cells out of mask
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables['mask'][:].flatten()
-        mask.close()
-
-        distmask = distance.cdist(mask_value.reshape(-1, 1),
-                                  mask_value.reshape(-1, 1),
-                                  "euclidean")
-
-        distmask[~np.isnan(distmask)] = d.flatten()
-        d = distmask
-    """
     f = nc.Dataset(name_dist, "w", format="NETCDF4")
 
     f.createDimension("Y", d.shape[0])
@@ -413,7 +380,6 @@ def _cholesky_factor(C):
 def GSC(mu, sigma, rho):
 
     N = cfg.ensemble_members
-    mask = cfg.nc_maks_path
 
     # rho = get_rho()
     n = rho.shape[0]
@@ -495,26 +461,13 @@ def GSC(mu, sigma, rho):
 
     z = np.random.normal(size=[n, N])
     x = mu + S @ z
-    n_lats, n_lons = ifn.get_dims()
 
-    if mask:  # recover original structure
+    # recover original structure (lat, lon, member), NaN out of mask
+    active = ifn.active_cells()
+    real_x = np.full(active.shape + (N,), np.nan)
+    real_x[active] = x
 
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:].flatten()
-        mask.close()
-
-        real_x = np.zeros([n_lats * n_lons, N])
-        real_x[:] = np.nan
-        id_realx = np.squeeze(np.argwhere(mask_value == 1))
-        real_x[id_realx, :] = x
-        x = real_x
-
-    # tidy matrix
-    x = x[:, :, np.newaxis]
-    x = x.reshape((n_lats, n_lons, N), order="C")
-    # x = x.reshape((n_lats, n_lons, N), order='F')
-
-    return x
+    return real_x
 
 
 def get_rho(prior_id):
@@ -799,43 +752,39 @@ def generate_prior_maps_onenode(ini_DA_window):
         create_corelated_nc(id_win)
 
 
-def generate_prior_maps(GSC_filenames, ini_DA_window):
-
-    # spatial_propagation_storage_path = cfg.spatial_propagation_storage_path
-
-    for id_win in range(n_prior_maps(ini_DA_window)):
-
-        create_corelated_nc(id_win)
-
+def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr, shape=None):
     """
-    files = [os.path.join(spatial_propagation_storage_path, x)
-             for x in GSC_filenames]
-
-    # then wait until finish
-
-    while True:
-        if all(list(map(os.path.isfile, files))):
-            break
-        else:
-            time.sleep(5)
+    Parameter of a member in the prior maps. With shape (mean and sd in
+    normal space, "posterior" in DAW_parameters) they replace those of the
+    prior: the new parameters keep the spatial correlation of the map.
     """
-
-
-def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr):
-
     f = nc.Dataset(GSC_filename)
     # plain array (dIm and snow17 numba functions reject masked arrays)
     parameter = np.ma.getdata(f.variables[var_tmp][:, lat_idx, lon_idx, mbr])
     f.close()
+
+    if shape is not None:
+        mean, sd = shape
+        strategy = cfg.perturbation_strategy[
+            cfg.vars_to_perturbate.index(var_tmp)
+        ]
+        z = flt.transform_space(
+            parameter[np.newaxis], "to_normal", strategy, var_tmp
+        )
+        z = (z - cnt.mean_errors[var_tmp]) / cnt.sd_errors[var_tmp]
+        parameter = flt.transform_space(
+            mean + sd * z, "from_normal", strategy, var_tmp
+        )[0]
     return parameter
 
 
 def domain_steps():
     """
     First timestep of each DA window, shared by all the cells: the seasons
-    (ES, IES), one window per date of dates_obs (EnKF, IEnKF) or da_DAW
-    timesteps (windows without observations in the domain join the next
-    one). The same windows as ifn.simulation_steps gives to every cell.
+    (ES, IES), or one window per date of dates_obs or per filter_DAW
+    timesteps (EnKF, IEnKF; windows without observations in the domain join
+    the next one). The same windows as ifn.simulation_steps gives to every
+    cell.
     """
     date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
     date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
@@ -849,29 +798,35 @@ def domain_steps():
     return steps["Assimilation_steps"][:-1]
 
 
-def new_prior_each_window():
-    """
-    ES/IES draw new prior parameters (maps) in every season; EnKF/IEnKF,
-    and every algorithm with da_DAW (as in point_scale and distributed),
-    only in the first window, and then go on with the posterior of the
-    previous window.
-    """
-    return cfg.da_algorithm in ("ES", "IES") and cfg.da_DAW is None
-
-
 def n_prior_maps(ini_DA_window):
-    """Number of prior maps (N_GSC.nc) for the DA windows."""
-    return len(ini_DA_window) if new_prior_each_window() else 1
+    """
+    Number of prior maps (N_GSC.nc) for the DA windows: one per window if
+    any parameter is drawn again in each window, otherwise only the first.
+    """
+    if all(origin == "keep" for origin in cfg.DAW_parameters):
+        return 1
+    return len(ini_DA_window)
 
 
-def prepare_forcing(lat_idx, lon_idx, step):
-
-    dates_obs = ifn.get_dates_obs()
-    observations, errors = ifn.obs_array(dates_obs, lat_idx, lon_idx)
-    time_dict = ifn.simulation_steps(observations, dates_obs)
+def prepare_forcing(lat_idx, lon_idx, ini_DA_window, step):
+    """
+    Forcing of a cell (whole simulation), and timesteps, observations and
+    errors of the DA window step.
+    """
+    date_ini = dt.datetime.strptime(cfg.date_ini, "%Y-%m-%d %H:%M")
+    date_end = dt.datetime.strptime(cfg.date_end, "%Y-%m-%d %H:%M")
+    del_t = ifn.generate_dates(date_ini, date_end)
+    start, end = np.append(ini_DA_window, len(del_t))[step : step + 2]
+    observations, errors = ifn.obs_array(
+        ifn.get_dates_obs(),
+        lat_idx,
+        lon_idx,
+        window=(del_t[start], del_t[end - 1]),
+    )
     main_forcing = model.forcing_table(lat_idx, lon_idx, step)
 
-    return main_forcing, time_dict, observations, errors
+    window = slice(start, end)
+    return main_forcing, window, observations[window], errors[window]
 
 
 def get_idrow_from_cor(lat_idx, lon_idx):
@@ -879,24 +834,8 @@ def get_idrow_from_cor(lat_idx, lon_idx):
     lat_idx = np.asarray(lat_idx).ravel()
     lon_idx = np.asarray(lon_idx).ravel()
 
-    mask = cfg.nc_maks_path
-
-    n_lats, n_lons = ifn.get_dims()
-    lats = np.arange(n_lats)
-    lons = np.arange(n_lons)
-
-    # every (lat, lon) pair
-    mesh_lats, mesh_lons = np.meshgrid(lats, lons, indexing="ij")
-
-    grid = np.column_stack((mesh_lats.flatten(), mesh_lons.flatten()))
-
-    if mask:  # If mask exists, return string if masked
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:]
-        mask.close()
-        mask = mask_value.flatten()
-
-        grid = grid[mask == 1, :]
+    # (lat, lon) of the cells, in the order of the distances
+    grid = np.argwhere(ifn.active_cells())
 
     if lat_idx.size == 1:
 
@@ -939,29 +878,12 @@ def read_distances(lat_idx, lon_idx):
 
 def create_neigb(lat_idx, lon_idx, step, j, sim_dic=None):
 
-    mask = cfg.nc_maks_path
-
     distances = read_distances(lat_idx, lon_idx)
-
-    n_lats, n_lons = ifn.get_dims()
 
     id_neigb = np.asarray(np.where(~np.isnan(distances)))
 
-    lats = np.arange(n_lats)
-    lons = np.arange(n_lons)
-
-    # every (lat, lon) pair
-    mesh_lats, mesh_lons = np.meshgrid(lats, lons, indexing="ij")
-
-    grid = np.column_stack((mesh_lats.flatten(), mesh_lons.flatten()))
-
-    if mask:  # If mask exists, return string if masked
-        mask = nc.Dataset(mask)
-        mask_value = mask.variables["mask"][:]
-        mask.close()
-        mask = mask_value.flatten()
-
-        grid = grid[mask == 1, :]
+    # (lat, lon) of the cells, in the order of the distances
+    grid = np.argwhere(ifn.active_cells())
 
     neigb = np.squeeze(grid[id_neigb])
 
@@ -1175,14 +1097,16 @@ def generate_local_rho(curren_lat, current_lon, neig_lat, neig_long):
     # Always an array, also with a single observation in the neighbourhood
     neig_ids = np.atleast_1d(get_idrow_from_cor(neig_lat, neig_long))
 
+    # Each neighbour is read once (whole columns, the chunks of the file): with
+    # one index per observation netCDF reads the values one by one
+    cells, obs_cell = np.unique(
+        neig_ids.flatten().astype(int), return_inverse=True
+    )
     f = nc.Dataset(name_dist)
-    d_curent_neig = f.variables["Dist"][
-        neig_ids.flatten().astype(int), current_id
-    ]
-    d_neig_neig = f.variables["Dist"][
-        neig_ids.flatten().astype(int), neig_ids.flatten().astype(int)
-    ]
+    d_curent_neig = f.variables["Dist"][:, current_id][cells][obs_cell]
+    d_neig_neig = f.variables["Dist"][:, cells][cells]
     f.close()
+    d_neig_neig = d_neig_neig[np.ix_(obs_cell, obs_cell)]
 
     rho_par_predicted_obs = [GC(d_curent_neig, c_par) for c_par in c]
     rho_predicted_obs = GC(d_neig_neig, max(c))
@@ -1202,40 +1126,23 @@ def create_ensemble_cell(
 
     if in_mem is None:  # read at call time, not when importing
         in_mem = cfg.spatial_in_mem
+    # restart_run: cell already updated in this window, the prior is not needed
+    if cfg.restart_run and find_ensembles(
+        step, 0, "{}_{}_".format(lat_idx, lon_idx)
+    ):
+        return None
     real_time_restart = cfg.real_time_restart
 
-    main_forcing, time_dict, observations, errors = prepare_forcing(
-        lat_idx, lon_idx, step
+    main_forcing, window, observations_sbst, error_sbst = prepare_forcing(
+        lat_idx, lon_idx, ini_DA_window, step
     )
-    # subset forcing and observations
-    # subset forcing, errors and observations
-    observations_sbst = observations[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ]
-    error_sbst = errors[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ]
-
-    forcing_sbst = main_forcing[
-        time_dict["Assimilation_steps"][step] : time_dict[
-            "Assimilation_steps"
-        ][step + 1]
-    ].copy()
+    forcing_sbst = main_forcing[window].copy()
 
     obs_flag = ~np.isnan(observations_sbst).all()
 
     name_ensemble_end = "{step}pri_ensbl_{lat}_{lon}_obs{obs}.pkl.blp".format(
         step=step, lat=lat_idx, lon=lon_idx, obs=obs_flag
     )
-
-    # If file exists adn restart = True, continue to next
-    if cfg.restart_run and os.path.isfile(name_ensemble_end):
-
-        return None
 
     if ifn.forcing_check(main_forcing):
         # The other cells would wait forever for the ensemble of this one
@@ -1279,34 +1186,20 @@ def create_ensemble_cell(
             name_ensemble = [
                 k for k in sim_dic.keys() if fnmatchcase(k, name_ensemble)
             ][0]
-            Ensemble = deepcopy(
-                ifn.io_read(sim_dic[name_ensemble], in_mem=True)
-            )
+            Ensemble = ifn.io_read(sim_dic[name_ensemble], in_mem=True)
         else:
             name_ensemble = os.path.join(cfg.output_path, name_ensemble)
             name_ensemble = glob.glob(name_ensemble)[0]
             Ensemble = ifn.io_read(name_ensemble)
 
-    # Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
-
-    # With real_time_restart the first window goes on with the posterior of
-    # the previous run (as in point_scale), unless ES/IES draw new maps
-    if (
-        step == 0 and not Ensemble.real_time_restart
-    ) or new_prior_each_window():
-        GSC_filename = str(gsc_count) + "_GSC.nc"
-
-        Ensemble.create(
-            forcing_sbst,
-            observations_sbst,
-            error_sbst,
-            step,
-            readGSC=True,
-            GSC_filename=GSC_filename,
-        )
-
-    else:  # EnKF/IEnKF: posterior parameters and states of the last window
-        Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
+    # The map is only read for the parameters that are drawn in this window
+    Ensemble.create(
+        forcing_sbst,
+        observations_sbst,
+        error_sbst,
+        step,
+        GSC_filename=str(gsc_count) + "_GSC.nc",
+    )
 
     # Save space. Not possible. If save space and no local or neig obs, the
     # output would be broken
@@ -1356,6 +1249,28 @@ def check_failed_tasks():
             )
 
 
+def find_ensembles(step, j=None, cell=""):
+    """
+    Ensembles of a window, one per cell: the prior ones (j = None) or those of
+    iteration j. cell: "lat_lon_" of one cell. With restart_run, those of a
+    later iteration or already in output_path also count: the interrupted run
+    finished these cells, and the ensembles before them may not exist.
+    """
+    names = ["{}pri".format(step) if j is None else "{}_{}it".format(step, j)]
+    folders = [cfg.save_ensemble_path]
+    if cfg.restart_run:
+        later = range(0 if j is None else j + 1, cfg.max_iterations)
+        names += ["{}_{}it".format(step, k) for k in later]
+        folders.append(cfg.output_path)
+    files = {}
+    for folder in folders:
+        for name in names:
+            pattern = "{}_ensbl_{}*.pkl.blp".format(name, cell)
+            for f in glob.glob(os.path.join(folder, pattern)):
+                files.setdefault(f.split("_ensbl_")[-1], f)
+    return list(files.values())
+
+
 def wait_for_ensembles(step, HPC_task_id, j=None):
 
     grid = ifn.expand_grid()
@@ -1372,19 +1287,7 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
             time.sleep(2)
         return
 
-    if j is None:  # prior ensembles of the window
-        files = glob.glob(
-            os.path.join(
-                cfg.save_ensemble_path, "{step}pri*.pkl.blp".format(step=step)
-            )
-        )
-    else:
-        files = glob.glob(
-            os.path.join(
-                cfg.save_ensemble_path,
-                "{step}_{j}it*.pkl.blp".format(step=step, j=j),
-            )
-        )
+    files = find_ensembles(step, j)
 
     # wait until finish
     while True:
@@ -1421,34 +1324,30 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
                         cfg.save_ensemble_path, cfg.output_path
                     ):
                         for f in files:
-                            shutil.move(f, cfg.output_path)
+                            shutil.move(
+                                f,
+                                os.path.join(
+                                    cfg.output_path, os.path.basename(f)
+                                ),
+                            )
 
             break
 
         else:
             check_failed_tasks()
             time.sleep(2)
-            if j is None:
-                files = glob.glob(
-                    os.path.join(
-                        cfg.save_ensemble_path,
-                        "{step}pri*.pkl.blp".format(step=step),
-                    )
-                )
-            else:
-                files = glob.glob(
-                    os.path.join(
-                        cfg.save_ensemble_path,
-                        "{step}_{j}it*.pkl.blp".format(step=step, j=j),
-                    )
-                )
+            files = find_ensembles(step, j)
 
 
 def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
     if in_mem is None:  # read at call time, not when importing
         in_mem = cfg.spatial_in_mem
-    vars_to_perturbate = cfg.vars_to_perturbate
+    # restart_run: cell already updated by the interrupted run
+    if cfg.restart_run and find_ensembles(
+        step, j, "{}_{}_".format(lat_idx, lon_idx)
+    ):
+        return None
 
     # Open cell to assim
     if j == 0:
@@ -1470,7 +1369,7 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
     # in both obs:TRUE/FALSE using wildcardsEnsemble = ifn.io_read(sim_dic[file], in_mem=True)
     try:  # If current cell do not exist return None
         if in_mem:
-            Ensemble = deepcopy(ifn.io_read(sim_dic[file], in_mem=True))
+            Ensemble = ifn.io_read(sim_dic[file], in_mem=True)
         else:
 
             Ensemble = ifn.io_read(file)
@@ -1480,15 +1379,10 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
         return None
 
-    # If new file exist from a previous run, continue
     obs_flag = ~np.isnan(Ensemble.observations).all()
     name_ensemble = "{step}_{j}it_ensbl_{lat}_{lon}_obs{obs}.pkl.blp".format(
         step=step, j=j, lat=lat_idx, lon=lon_idx, obs=obs_flag
     )
-
-    if cfg.restart_run and os.path.isfile(name_ensemble):
-        # If file exists, continue to next
-        return None
 
     # try to update with neig inf (a numerical failure keeps the prior)
     try:
@@ -1524,23 +1418,7 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
                 lat_idx, lon_idx, neig_lat, neig_long
             )
 
-            prior = np.ones((len(vars_to_perturbate), Ensemble.members))
-            for cont, var in enumerate(vars_to_perturbate):
-                if j == 0:
-                    var_tmp = [
-                        Ensemble.noise[x][var] for x in range(Ensemble.members)
-                    ]
-                else:
-                    var_tmp = [
-                        Ensemble.noise_iter[x][var]
-                        for x in range(Ensemble.members)
-                    ]
-                var_tmp = np.asarray(var_tmp)
-                var_tmp = np.squeeze(var_tmp)
-                # HACK: next lines have to be modified with time varying
-                # perturbations
-                # var_tmp = np.squeeze(var_tmp[:, mask])
-                prior[cont, :] = var_tmp[:, 0]
+            prior = flt.get_parameters(Ensemble, j)
 
             # translate paramsto normal distribution
             prior = flt.transform_space(prior, "to_normal")
@@ -1581,16 +1459,22 @@ def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
     except np.linalg.LinAlgError as ex:
         # Numerical failure also without localisation: the cell keeps the
-        # prior. Other errors (bugs, unreadable files) stop the run instead
-        # of leaving the prior silently
+        # parameters of the previous iteration (the prior in the first one).
+        # Other errors (bugs, unreadable files) stop the run instead of
+        # leaving the prior silently
         print(
             "({ex}) Cell not updated: {lat}:lat_idx, {lon}:lon_idx".format(
                 lat=lat_idx, lon=lon_idx, ex=ex
             )
         )
 
-        save_space_flag = False
-        Ensemble.iter_update(create=False)
+        if j == 0:
+            save_space_flag = False
+            Ensemble.iter_update(create=False)
+        else:
+            # run them again: save_space only left the observed dates
+            save_space_flag = True
+            updated_pars = flt.transform_space(prior, "from_normal")
 
     # Run the members with the updated parameters out of the try: if the
     # model fails, the ensemble is left half updated (results with NaN or a
@@ -1678,8 +1562,8 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
                     for k in list_of_simdic[step].keys()
                     if fnmatchcase(k, fname)
                 ][0]
-                Ensemble = deepcopy(
-                    ifn.io_read(list_of_simdic[step][fname], in_mem=True)
+                Ensemble = ifn.io_read(
+                    list_of_simdic[step][fname], in_mem=True
                 )
 
             else:
@@ -1696,28 +1580,11 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         if cfg.spatial_in_mem:
             list_of_simdic[step][fname] = None
 
-        step_results = {}
         # extract psoterior parameters
-        for cont, var_p in enumerate(cfg.vars_to_perturbate):
-
-            noise_ens_temp = [
-                Ensemble.noise_iter[x][var_p]
-                for x in range(len(Ensemble.noise_iter))
-            ]
-            noise_ens_temp = np.vstack(noise_ens_temp)
-            noise_ens_temp = flt.transform_space(
-                noise_ens_temp,
-                "to_normal",
-                pert_stra=cfg.perturbation_strategy[cont],
-                vari=var_p,
-            )
-
-            d1 = DescrStatsW(noise_ens_temp, weights=Ensemble.wgth)
-            noise_tmp_avg = d1.mean
-            noise_tmp_sd = d1.std
-
-            step_results[var_p + "_noise_mean"] = noise_tmp_avg
-            step_results[var_p + "_noise_sd"] = noise_tmp_sd
+        step_results = {}
+        for var_p, (mean, sd) in flt.posterior_shape(Ensemble).items():
+            step_results[var_p + "_noise_mean"] = mean
+            step_results[var_p + "_noise_sd"] = sd
 
         res.storeDA(
             DA_Results,
@@ -1735,6 +1602,11 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         res.storeOL(OL_Sim, Ensemble, Ensemble.observations, time_dict, step)
     except NameError:
         pass
+
+    if cfg.write_stat_daily:
+        poste_stat = {
+            key: mean_daily(poste_stat[key]) for key in stat_name_list
+        }
 
     # Write results
     cell_data = {

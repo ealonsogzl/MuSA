@@ -59,7 +59,9 @@ def landmark_MDS(D, lands, dim):
         # L = V.dot(np.diag(np.sqrt(evals[w]))).T
         N = D.shape[1]
         Lh = V.dot(np.diag(1./np.sqrt(evals[w]))).T
-        Dm = D - np.tile(np.mean(Dl, axis=1), (N, 1)).T
+        # squared distances (de Silva and Tenenbaum 2004, distance-based
+        # triangulation; the original implementation did not square them)
+        Dm = D**2 - np.tile(np.mean(Dl**2, axis=1), (N, 1)).T
         dim = w.size
         X = -Lh.dot(Dm)/2.
         X -= np.tile(np.mean(X, axis=1), (N, 1)).T

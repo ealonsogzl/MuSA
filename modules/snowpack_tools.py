@@ -16,10 +16,7 @@ import config as cfg
 import constants as cnt
 import modules.met_tools as met
 import secrets
-import pdcast as pdc
-import warnings
 import numpy as np
-import netCDF4 as nc
 import modules.internal_fns as ifn
 
 if cfg.run_smrt:
@@ -44,6 +41,11 @@ model_columns = tuple(model_columns)
 # The bottom of the soil is insulated (SOIL_FLUX = TRUE, GEO_HEAT = 0), so no TSG is needed
 SOIL_DZ = (0.1, 0.2, 0.4, 0.8)
 SOIL_FSAT = 0.5
+# Grain size of the soil (mm), the same in the 4 layers. SNOWPACK gets from it
+# the water that the soil holds (0.32 / sqrt(rg) + 0.02 if rg < 17): with 3 it
+# can hold the initial water. With 10000 (rock) it holds 1 % and the soil dries
+# in the first hour
+SOIL_RG = 3
 
 
 def model_copy(y_id, x_id):
@@ -91,38 +93,23 @@ def model_compile_HPC(HPC_task_id):
     model_compile()
 
 
-def model_remove(wd_path):
-    """
-    Remove the temporal wd directory
-    Parameters
-    ----------
-    wd_path : string
-        wd temporal location.
-
-    Returns
-    -------
-    None.
-
-    """
-    if os.path.exists(wd_path):
-        if cfg.tmp_path is not None:  # Remove the random path
-            wd_path = os.path.split(wd_path)[0]
-
-        shutil.rmtree(wd_path, ignore_errors=True)
+# Columns of the forcing table read with forcing_var_names
+FORCING_VARIABLES = {
+    "SW": "SW_var_name",
+    "LW": "LW_var_name",
+    "Prec": "Precip_var_name",
+    "Ta": "Temp_var_name",
+    "RH": "RH_var_name",
+    "Ua": "Wind_var_name",
+    "Ps": "Press_var_name",
+}
 
 
 def forcing_table(lat_idx, lon_idx, step=0):
 
-    nc_forcing_path = cfg.nc_forcing_path
-    forcing_var_names = cfg.forcing_var_names
-    param_var_names = cfg.param_var_names
-    date_ini = cfg.date_ini
-    date_end = cfg.date_end
-    intermediate_path = cfg.intermediate_path
-
     # Path to intermediate file
     final_directory = os.path.join(
-        intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
+        cfg.intermediate_path, (str(lat_idx) + "_" + str(lon_idx) + ".pkl")
     )
 
     # forcing already read (restart_forcing, or a previous window of this
@@ -130,155 +117,22 @@ def forcing_table(lat_idx, lon_idx, step=0):
     forcing_df = ifn.read_intermediate_forcing(final_directory, step)
     if forcing_df is None:
 
-        # Open each forcing file once and extract every variable needed by
-        # this model, instead of one full pass over the files per variable.
-        _forcing_names = [
-            forcing_var_names["SW_var_name"],
-            forcing_var_names["LW_var_name"],
-            forcing_var_names["Precip_var_name"],
-            forcing_var_names["Temp_var_name"],
-            forcing_var_names["RH_var_name"],
-            forcing_var_names["Wind_var_name"],
-        ]
-        if forcing_var_names["Press_var_name"] != "from_DEM":
-            _forcing_names.append(forcing_var_names["Press_var_name"])
-        ifn.cache_forcing_arrays(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            _forcing_names,
-            date_ini,
-            date_end,
-        )
-
-        short_w = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["SW_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        long_wave = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["LW_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        prec = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Precip_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        temp = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Temp_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        rel_humidity = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["RH_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        wind = ifn.nc_array_forcing(
-            nc_forcing_path,
-            lat_idx,
-            lon_idx,
-            forcing_var_names["Wind_var_name"],
-            date_ini,
-            date_end,
-        )
-
-        if forcing_var_names["Press_var_name"] == "from_DEM":
-
-            with nc.Dataset(cfg.dem_path) as dem:
-                topo = dem.variables[cfg.nc_dem_varname][lat_idx, lon_idx]
-                sfc_pres = met.pres_from_dem(topo)
-                press = np.full_like(wind, sfc_pres)
-
-        else:
-            press = ifn.nc_array_forcing(
-                nc_forcing_path,
-                lat_idx,
-                lon_idx,
-                forcing_var_names["Press_var_name"],
-                date_ini,
-                date_end,
-            )
-
-        # Search for parameters or use the default settings
-        # example
-        """
-        try:
-            vegh = ifn.nc_array_forcing(nc_forcing_path, lat_idx, lon_idx,
-                                        param_var_names["vegh_var_name"],
-                                        date_ini, date_end)
-        except KeyError:
-            vegh = np.repeat(cnt.vegh, len(prec))
-        """
-
-        date_ini = dt.datetime.strptime(date_ini, "%Y-%m-%d %H:%M")
-        date_end = dt.datetime.strptime(date_end, "%Y-%m-%d %H:%M")
-        del_t = ifn.generate_dates(date_ini, date_end)
-
-        forcing_df = pd.DataFrame(
-            {
-                "year": del_t,
-                "month": del_t,
-                "day": del_t,
-                "hours": del_t,
-                "SW": short_w,
-                "LW": long_wave,
-                "Prec": prec,
-                "Ta": temp,
-                "RH": rel_humidity,
-                "Ua": wind,
-                "Ps": press,
-            }
-        )
-
-        forcing_df["year"] = forcing_df["year"].dt.year
-        forcing_df["month"] = forcing_df["month"].dt.month
-        forcing_df["day"] = forcing_df["day"].dt.day
-        forcing_df["hours"] = forcing_df["hours"].dt.hour
-
+        # k of SMRT (or k_factor with SMRT_k_layers) from the forcing files
+        # with param_var_names, or constants.py
+        parameters = {}
         if cfg.run_smrt:
-            try:
-                k = ifn.nc_array_forcing(
-                    nc_forcing_path,
-                    lat_idx,
-                    lon_idx,
-                    param_var_names["k_var_name"],
-                    date_ini,
-                    date_end,
-                )
-            except KeyError:
-                k = np.repeat(cnt.k, len(prec))
+            if getattr(cfg, "SMRT_k_layers", False):
+                parameters = {"k_factor": cnt.k_factor}
+            else:
+                parameters = {"k": cnt.k}
 
-            forcing_df["k"] = k
-
+        forcing_df = ifn.read_forcing(
+            lat_idx, lon_idx, FORCING_VARIABLES, parameters
+        )
         forcing_df = unit_conversion(forcing_df)
 
         # initial soil temperature of the cell, from the whole forcing
         forcing_df["Tsoil0"] = initial_soil_temperature(forcing_df["Ta"])
-
-        ifn.check_forcing_period(len(forcing_df.index), del_t)
 
         # write intermediate file to avoid re-reading the nc files
         ifn.write_intermediate_forcing(final_directory, forcing_df)
@@ -318,13 +172,7 @@ def unit_conversion(forcing_df):
     forcing_df.Ua = forcing_df.Ua + forcing_offset["Ua"]
     forcing_df.Ps = forcing_df.Ps + forcing_offset["Ps"]
 
-    # Save some space
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-
-        forcing_df = pdc.downcast(forcing_df, numpy_dtypes_only=True)
-
-    return forcing_df
+    return ifn.downcast_forcing(forcing_df)
 
 
 def stable_forcing(forcing_df):
@@ -342,6 +190,11 @@ def stable_forcing(forcing_df):
 
     # Negative wind to 0
     temp_forz_def.loc[temp_forz_def["Ua"] < 0, "Ua"] = 0
+
+    # Wind speed has a floor for numerical instabilities
+    min_wind = getattr(cfg, "SNOWPACK_min_wind", None)
+    if min_wind is not None:
+        temp_forz_def["Ua"] = temp_forz_def["Ua"].clip(lower=min_wind)
 
     # RH limits
     temp_forz_def.loc[temp_forz_def["RH"] > 100, "RH"] = 100
@@ -370,8 +223,8 @@ def model_forcing_wrt(forcing_df, wd_path, step=0):
         year=int(temp_forz_def["year"].iloc[0]),
         month=int(temp_forz_def["month"].iloc[0]),
         day=int(temp_forz_def["day"].iloc[0]),
-        hour=int(temp_forz_def["hours"].iloc[0]),
-    )
+    ) + pd.Timedelta(hours=float(temp_forz_def["hours"].iloc[0]))
+    firstdate = firstdate.round("min")
 
     # Forcing gotta start at least two timesteps before:
     # the (.sno) restart has date: firstdate - dt, and
@@ -393,7 +246,7 @@ def model_forcing_wrt(forcing_df, wd_path, step=0):
             prev_date.year,
             prev_date.month,
             prev_date.day,
-            prev_date.hour,
+            prev_date.hour + prev_date.minute / 60,
             0.0
         ]
 
@@ -431,7 +284,7 @@ def write_smet(
             "day": df["day"],
             "hour": df["hours"],
         }
-    ).dt.strftime("%Y-%m-%dT%H:%M")
+    ).dt.round("min").dt.strftime("%Y-%m-%dT%H:%M")
 
     # numpy is faster than iterating over pandas rows
     values = (
@@ -464,12 +317,12 @@ def write_smet(
             np.column_stack((timestamps, values)),
             fmt=[
                 "%s",  # timestamp
-                "%.1f",  # PSUM_PH
+                "%.2f",  # PSUM_PH
                 "%.1f",  # ISWR
                 "%.2f",  # ILWR
-                "%.1f",  # PSUM
+                "%.2f",  # PSUM
                 "%.2f",  # TA
-                "%.1f",  # RH
+                "%.2f",  # RH
                 "%.2f",  # VW
                 "%.2f",  # P
             ],
@@ -592,13 +445,6 @@ def read_smet(filepath, variables=None):
 
         df.loc[valid, field] = df.loc[valid, field] * multiplier + offset
 
-    # Convert timestamp
-    """
-    if "timestamp" in df.columns:
-        df["timestamp"] = pd.to_datetime(df["timestamp"])
-        df = df.set_index("timestamp")
-    """
-
     # Select requested variables
     if variables is not None:
         missing = [var for var in variables if var not in df.columns]
@@ -667,7 +513,7 @@ def write_empty_smet(
     soil = "".join(
         f"{profile_date} {dz:.3f} {soil_t0:.3f} 0.0000 {f_w:.4f} {f_v:.4f} "
         f"{f_s:.4f} {rho_s:.1f} {k_s:.4f} {c_s:.2f} "
-        "10000 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
+        f"{SOIL_RG} 0.00 0.0 0.0 0 0.0 1 0 0" + dsm_value + "\n"
         for dz in SOIL_DZ[::-1]
     )
 
@@ -716,7 +562,7 @@ def write_nlst(wd_path, params=None, step=None):
     psum_period = int(round(calc_step * 60))
     if psum_period <= 0 or cfg.dt % psum_period != 0:
         raise Exception(
-            f"snowpack_tstep = {calc_step} min must divide the"
+            f"snowpack_tstep = {calc_step} min must divide the "
             "forcing "
             f"timestep dt = {cfg.dt} s exactly"
         )
@@ -978,111 +824,34 @@ def read_snowpack_profile(filename, variables, rename=None):
     return df
 
 
-def profile_to_subdomains(
-    df,
-    n_subdomains=3,
-    thickness_prefix="Dsnw",
-    # stats=("mean", "min", "max"),
-):
+def profile_to_subdomains(top, values, n_subdomains=3):
     """
-    Convierte perfiles SNOWPACK en un conjunto fijo de features.
+    Sum of a variable of the snow layers (e.g. their SWE) in n_subdomains
+    parts of the same thickness, from the ground to the surface. A layer in
+    two parts is divided between them.
 
-    Parameters
-    ----------
-    df : DataFrame
-        DataFrame generado a partir del perfil.
-    n_subdomains : int
-        Número de subdominios verticales.
-    thickness_prefix : str
-        Variable que contiene el espesor de capa.
-    stats : iterable
-
-    Returns
-    -------
-    DataFrame
+    top: height of the top of each layer; values: variable of each layer.
+    Both (time steps x layers, from the ground), NaN where a time step has
+    fewer layers.
+    Returns (time steps x n_subdomains), 0 without snow.
     """
+    bottom = np.zeros_like(top)
+    bottom[:, 1:] = top[:, :-1]
+    surface = np.where(np.isfinite(top), top, 0).max(axis=1, initial=0)
+    bounds = np.linspace(0, surface, n_subdomains + 1)[:, :, None]
 
-    # ------------------------
-    # identificar variables
-    # ------------------------
-
-    layer_pattern = re.compile(r"(.+)_layer(\d+)")
-
-    variables = sorted(
-        {m.group(1) for col in df.columns if (m := layer_pattern.match(col))}
-    )
-
-    def layer_num(c):
-        return int(c.split("layer")[-1])
-
-    thickness_cols = sorted(
-        df.filter(regex=rf"^{thickness_prefix}_layer\d+$").columns,
-        key=layer_num,
-    )
-    var_cols = {
-        var: sorted(
-            df.filter(regex=rf"^{var}_layer\d+$").columns, key=layer_num
+    out = np.zeros((len(top), n_subdomains))
+    for j in range(n_subdomains):
+        overlap = np.minimum(top, bounds[j + 1]) - np.maximum(
+            bottom, bounds[j]
         )
-        for var in variables
-    }
+        inside = (overlap > 1e-9) & ~np.isnan(values)
+        part = np.divide(
+            overlap, top - bottom, out=np.zeros_like(top), where=inside
+        )
+        out[:, j] = np.sum(values * part, axis=1, where=inside)
 
-    # variables.discard(thickness_prefix)
-
-    # numpy arrays instead of df.iterrows() and per-row pandas selections
-    # (same operations and sums, much faster)
-    thickness_all = df[thickness_cols].to_numpy(dtype=float)
-    vals_all = {
-        var: df[var_cols[var]].to_numpy(dtype=float) for var in variables
-    }
-
-    outputs = []
-
-    for i in range(len(df)):
-
-        out = {}
-
-        thickness = thickness_all[i]
-        thickness = thickness[np.isfinite(thickness)]
-        n = len(thickness)
-
-        # no layers / no snow -> row of NaNs
-        if n == 0 or thickness[-1] <= 0:
-            outputs.append(out)
-            continue
-
-        hs = thickness[-1]
-        bottom = np.concatenate(([0.0], thickness[:-1]))
-        bounds = np.linspace(0, hs, n_subdomains + 1)
-
-        # ----------------------------------
-        # recorrer variables
-        # ----------------------------------
-
-        for var in variables:
-
-            vals = vals_all[var][i][:n]
-            m = len(vals)  # layers with values
-            t, b = thickness[:m], bottom[:m]
-            dz = t - b
-            valid = ~np.isnan(vals)
-
-            # overlap of each layer (columns) with each subdomain (rows)
-            overlap = np.minimum(t, bounds[1:, None]) - np.maximum(
-                b, bounds[:-1, None]
-            )
-
-            for j in range(n_subdomains):
-
-                sel = valid & (overlap[j] > 1e-9)
-
-                if sel.any():
-                    out[f"{var}_sub{j+1}"] = np.sum(
-                        vals[sel] * (overlap[j][sel] / dz[sel])
-                    )
-
-        outputs.append(out)
-
-    return pd.DataFrame(outputs, index=df.index)
+    return out
 
 
 def drop_soil(df, height="Dsnw", snow_only=()):
@@ -1147,6 +916,9 @@ def model_read_output(wd_path, step, read_dump=True):
         pro_vars.update({
             "0503": "Tsnow",  # Temp (C)
             "0506": "lWE",  # liquid water content by volume (%)
+            "0509": "sph",  # sphericity (0-1)
+            "0512": "gsz",  # classic grain size (mm)
+            "0515": "ice",  # ice volume fraction (%), only for the soil
             "0535": "Rgrnm",  # optical equivalent grain size (mm)
         })
     if pro_vars:
@@ -1157,39 +929,14 @@ def model_read_output(wd_path, step, read_dump=True):
         )
 
     if cfg.post_profile:
-        df = profile.filter(regex=r"^(Dsnw|rhosnw)_layer")
-        df = drop_soil(df)
+        df = drop_soil(profile.filter(regex=r"^(Dsnw|rhosnw)_layer"))
+        top = df.filter(regex=r"^Dsnw_layer").to_numpy() / 100
+        rho = df.filter(regex=r"^rhosnw_layer").to_numpy()
+        swe = np.diff(top, axis=1, prepend=0) * rho
 
-        D = df.filter(regex=r"^Dsnw_layer") / 100
-        # thickness of each layer
-        thick = D.diff(axis=1)
-
-        # the first layer starts at the ground (no snow layer at all if there
-        # is no snow in the whole run, e.g. a summer window of PF/EnKF)
-        if D.shape[1] > 0:
-            thick.iloc[:, 0] = D.iloc[:, 0]
-        rho = df.filter(regex=r"^rhosnw_layer")
-
-        SWE = pd.DataFrame(
-            thick.to_numpy() * rho.to_numpy(),
-            index=D.index,
-            columns=[f"SWE_layer{i}" for i in range(1, D.shape[1] + 1)],
-        )
-
-        df = pd.concat([D, SWE], axis=1)
-
-        domains = profile_to_subdomains(df, n_subdomains=cfg.pro_domains)
-        domains = domains.drop(columns=domains.filter(regex="Dsnw").columns)
-
-        # Si no snow, SWE = 0 (all the subdomains, also without snow in the
-        # whole run)
-        domains = domains.reindex(
-            columns=[f"SWE_sub{i}" for i in range(1, cfg.pro_domains + 1)]
-        ).fillna(0)
-
-        state = pd.concat(
-            [state.reset_index(drop=True), domains.reset_index(drop=True)],
-            axis=1,
+        state = state.reset_index(drop=True)
+        state[[f"SWE_sub{i + 1}" for i in range(cfg.pro_domains)]] = (
+            profile_to_subdomains(top, swe, cfg.pro_domains)
         )
 
     if cfg.run_smrt:
@@ -1204,6 +951,9 @@ def model_read_output(wd_path, step, read_dump=True):
             "rhosnw": (1.0, 0.0),  # kg m-3
             "Tsnow": (1.0, 273.15),  # C -> K
             "lWE": (1 / 100, 0.0),  # % -> fraction
+            "sph": (1.0, 0.0),  # 0-1
+            "gsz": (1.0, 0.0),  # stays in mm
+            "ice": (1 / 100, 0.0),  # % -> fraction
             "Rgrnm": (1 / 2000, 0.0),  # grain size (mm) -> radius (m)
         }
 
@@ -1212,9 +962,13 @@ def model_read_output(wd_path, step, read_dump=True):
         offset = np.array([units[v][1] for v in var])
         df = df * factor + offset
 
-        # temperature of the top soil element (K), for the SMRT substrate
-        df["Tsoil1"] = df[f"Tsnow_layer{len(SOIL_DZ)}"]
-        df = drop_soil(df, snow_only=("Rgrnm",))
+        # temperature (K) and total water (liquid and ice, as m3 of water per
+        # m3) of the top soil element, for the SMRT substrate
+        top = len(SOIL_DZ)
+        df["Tsoil1"] = df[f"Tsnow_layer{top}"]
+        df["Wsoil1"] = df[f"lWE_layer{top}"] + 0.917 * df[f"ice_layer{top}"]
+        df = df.drop(columns=df.filter(regex=r"^ice_layer").columns)
+        df = drop_soil(df, snow_only=("Rgrnm", "sph", "gsz"))
 
         state = pd.concat(
             [state.reset_index(drop=True), df.reset_index(drop=True)], axis=1
@@ -1271,7 +1025,28 @@ def write_dump(dump, wd_path):
 
     with open(file_name, "w") as f:
 
-        f.writelines(dump)
+        f.writelines(air_in_frozen_soil(dump))
+
+
+def air_in_frozen_soil(dump):
+    """
+    Lines of a restart (.sno) file with a bit of air (1e-5) in the soil layers
+    full of ice. SNOWPACK writes them with Vol_Frac_V = 0, but it cannot start
+    from them: the thermal conductivity of the soil is NaN and it stops.
+    """
+    lines = list(dump)
+    fields = next(x for x in lines if x.startswith("fields")).split("=")[1]
+    ice, air, soil = (
+        fields.split().index("Vol_Frac_" + x) for x in ("I", "V", "S")
+    )
+    first = [x.strip() for x in lines].index("[DATA]") + 1
+    for i, line in enumerate(lines[first:], first):
+        layer = line.split()
+        if layer and float(layer[soil]) > 0 and float(layer[air]) == 0:
+            layer[ice] = "{:.6f}".format(float(layer[ice]) - 1e-5)
+            layer[air] = "0.000010"
+            lines[i] = " ".join(layer) + "\n"
+    return lines
 
 
 def get_last_date_smet(filename):

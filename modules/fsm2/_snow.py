@@ -23,7 +23,7 @@ from ._numeric import array_sum, cube, sixth
 from ._radiation import tridiag
 
 
-@njit(cache=True, fastmath=True)
+@njit(cache=True)
 def snow(params, dt, drip, Esrf, Gsrf, ksnow, ksoil, Melt, Rf, Sf, Ta,
          trans, Tsrf, unload, Nsnow, Dsnw, Rgrn, Sice, Sliq, Tsnow,
          Tsoil, Wflx):
@@ -482,7 +482,7 @@ def snow(params, dt, drip, Esrf, Gsrf, ksnow, ksoil, Melt, Rf, Sf, Ta,
     return Nsnow, Gsoil, Roff, snd, snw
 
 
-@njit(cache=True, fastmath=True)
+@njit(cache=True)
 def soil(params, csoil, dt, Gsoil, ksoil, Tsoil):
     """Update soil temperatures (translation of ``SOIL.F90``)."""
     nsoil = params.nsoil

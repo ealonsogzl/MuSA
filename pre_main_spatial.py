@@ -36,7 +36,7 @@ def main():
         HPC_task_id = int(sys.argv[2])-1
         ifn.check_hpc_task(HPC_task_number, HPC_task_id)
 
-        # one prior map per DA window (ES/IES) or only one (EnKF/IEnKF)
+        # one prior map per DA window, or only one (DAW_parameters)
         n_maps = spM.n_prior_maps(ini_DA_window)
         if HPC_task_number > n_maps:
             print('There are {n} prior maps and {tasks} tasks were requested,'

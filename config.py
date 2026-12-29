@@ -34,9 +34,6 @@ tmp_path = None
 
 # If restart_run is enabled, the outputs will not be overwritten. MuSA will
 # try to restart the simulation from the incomplete outputs.
-# Spatial_propagation with HPC.array: all the array tasks must start at the
-# same time, a task that starts later can block all of them (they count the
-# ensembles left by the interrupted run)
 restart_run = False
 # If save_int_forcing, and intermediate file is generated to speed up
 # other simulations that use the same forcing
@@ -63,15 +60,15 @@ load_prev_run = False
 # da_algorithm from PF, EnKF, IEnKF, PBS, ES, IES, deterministic_OL,
 # IES-MCMC_AI, IES-MCMC, AdaPBS, ProPBS or PIES
 da_algorithm = "PBS"
-# If da_DAW = None, the assimilation window will be the season for the smoothers
-# or 1 observation for the filters. Otherwise, it will be the number
-# of time steps chosen by the user. WARNING: Highly experimental. Results may
-# be unreliable and the implementation may change.
-da_DAW = None
-redraw_prior = False  # PF and PBS only
+# Assimilation window of the filters (PF, EnKF, IEnKF): 1 observation if None,
+# otherwise the number of time steps chosen by the user. The smoothers always
+# use the whole season. WARNING: Highly experimental. Results may be unreliable
+# and the implementation may change.
+filter_DAW = None
 max_iterations = 4  # IEnKF, IES, IES-MCMC and AdaPBS
-# resampling_algorithm from "bootstrapping", residual_resample,
-# stratified_resample,  systematic_resample, no_resampling
+# Resampling at the end of each window (PF, PBS, PIES and ProPBS), from
+# "bootstrapping", "residual_resample", "stratified_resample",
+# "systematic_resample" or "no_resampling"
 resampling_algorithm = "no_resampling"
 ensemble_members = 100
 Neffthrs = 0.1  # Low Neff threshold
@@ -102,8 +99,9 @@ DAord_names = ["snow_days"]
 # vars_to_perturbate from "SW", "LW", "Prec", "Ta", "RH", "Ua", "PS
 vars_to_perturbate = ["Ta", "Prec"]
 
-# In smoothers, re-draw new parameters for each season
-season_rejuvenation = [True, True]
+# Parameters of the next assimilation window: "keep" (those of the last one),
+# or new ones from the "prior" (constants.py) or from the "posterior"
+DAW_parameters = ["prior", "prior"]
 # seed to initialise the random number generator
 seed = None
 
@@ -148,6 +146,14 @@ nprocess = 6
 # to avoid processor concurrency. numpy_threads = 1 is fine if you're not sure
 # what you're doing.
 numpy_threads = 1
+# number of processes that run the members of the ensemble of each cell
+# (None: one after the other, in the process of the cell). Every process
+# that runs cells opens its own: with nprocess = 4 and member_processes = 2,
+# 4 processes run cells and each of them runs its members in 2 more. The
+# results do not change. Useful at point scale or with fewer cells than
+# cores, above all with slow models (SNOWPACK, SMRT); with many cells a
+# higher nprocess does the same. Ignored with MPI
+member_processes = None
 
 # number of cells to be solved per processor at each iteration of the pool.
 # A new pool is created at each iteration (lower values restart the processes
@@ -208,10 +214,11 @@ topographic_features = {
 }  # Upwind Slope index (Winstral)
 
 # Topographical hyperparameters
+# (the DEM must have the same cells as the forcing, in the same order)
 DEM_res = 5  # DEM resolution
 TPI_size = 25  # TPI window size
-Sx_dmax = 15  # Sx search distance
-Sx_angle = 315  # Sx main wind direction angle
+Sx_dmax = 15  # Sx search distance (m)
+Sx_angle = 315  # Sx: where the wind comes from (degrees, 0 = N, 90 = E)
 nc_dem_varname = "DEM"  # Name of the elevation variable in the DEM
 
 # -----------------------------------
@@ -339,7 +346,7 @@ SNFRAC = 3  # snow cover fraction           : 1, 2, 3
 # SNOWPACK configuration
 # -----------------------------------
 
-post_profile = True
+post_profile = False
 pro_domains = 10
 
 # SNOWPACK internal timestep (CALCULATION_STEP_LENGTH) in min
@@ -353,6 +360,9 @@ snowpack_tstep = 15
 # start of the run. Has to be a number (same for all cells), or "MAAT":
 # the mean air temperature of the first year of forcing.
 SOIL_T0 = 285.0
+# Minimum wind speed (m/s) given to SNOWPACK, or None if you don't know what
+# you're doing. Calm wind over bare soil can be a problem
+SNOWPACK_min_wind = 1.0
 
 # Parameterizations, see SNOWPACK documentation (keys of its .ini file)
 # turbulent exchange: RICHARDSON, NEUTRAL, MO_LOG_LINEAR, MO_HOLTSLAG,
@@ -416,16 +426,23 @@ SMRT_sensor_list = "passive(frequency=[10.65e9, 18.7e9, 21e9, 36.5e9], theta=[30
 #   densities, but different from IBA at all densities (e.g. -20 to -40 K)
 # ATTENTION this is very experimental as it still uses DORT solver (!!)
 SMRT_emmodel = "iba"
+SMRT_n_max_stream = None  # None: SMRT default (32)
+
+# Polydispersity of the snow (k), only with SNOWPACK. False: the same k in all
+# the layers. True: a different k in each layer from its grain type, higher in
+# depth hoar (values in constants.py). To perturb it, or to read it with
+# param_var_names, use then k_factor (multiplies all the layers) instead of k
+SMRT_k_layers = False
 
 # Soil under the snow, permittivity from Dobson85/Peplinski95: 
 # soil_wegmuller for passive sensors, iem_fung92 (rough-surface backscatter) for active.
-# The soil temperature is not set here: FSM2 uses its first soil layer, and
-# SNOWPACK 273.15 K
+# The temperature (first soil layer), sand (fsnd) and clay (fcly) are always
+# those of the snow model
 SMRT_soil = {
-    "moisture": 0.20435,  # volumetric (m3 m-3)
-    "sand": 0.6,  # fraction
-    "clay": 0.3,  # fraction
-    "drymatter": 1100,  # kg m-3
+    # Liquid water, m3 m-3. None: from the water and the temperature of the
+    # first soil layer of the snow model (part of it stays liquid below 0 C).
+    # A number: that value in all the cells and dates, only in SMRT
+    "moisture": None,
     "roughness_rms": 5e-3,  # m
     "corr_length": 5e-2,  # m, surface correlation length (active only)
 }
@@ -438,5 +455,6 @@ SMRT_soil = {
 # std will be exported. Otherwise, only the mean and std.
 write_stat_full = False
 
-# if True, the output are averaged at daily time step.
+# if True, the statistics of the ensembles are averaged at daily time step
+# (OL_Sim and DA_Results are not)
 write_stat_daily = False

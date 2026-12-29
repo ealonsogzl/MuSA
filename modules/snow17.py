@@ -7,14 +7,13 @@ Author: Esteban Alonso González - alonsoe@ipe.csic.es
 """
 import numpy as np
 import numba as nb
-import config as cfg
 
 
 @nb.njit(fastmath=True, cache=True)
 def snow17(time, prec, tair, p_atm, lat, init,
            uadj, mbase, mfmax, mfmin, tipm,
            nmf, plwhc, pxtemp, pxtemp1, pxtemp2,
-           rcld, rmlt, rhof, trho):
+           rcld, rmlt, rhof, trho, dt_s):
     """
     Snow-17 accumulation and ablation model. This version of Snow-17 is
     intended for use at a point location.
@@ -25,7 +24,8 @@ def snow17(time, prec, tair, p_atm, lat, init,
 
     """
 
-    dt = (cfg.dt/3600)
+    # dt_s (timestep in s) as argument: numba cache=True freezes cfg.dt
+    dt = dt_s/3600
     rvs = 1
 
     # Convert to numpy array if scalars
@@ -236,7 +236,7 @@ def snow17(time, prec, tair, p_atm, lat, init,
         outflow[i] = e
 
     thikness, rhos = swe_to_thickness(model_swe, prerho, preSWE,
-                                      cfg.dt,
+                                      dt_s,
                                       rcld,
                                       rmlt,
                                       rhof,
@@ -334,8 +334,9 @@ def swe_to_thickness(swe, prerho, preSWE, dt, rcld, rmlt, rhof, trho):
                 # new density mass/volume
                 rhos = (S_old + dS) / vol_new
 
-        # After mass change, apply relaxation toward targets:
-        if dS < 0:
+        # After mass change, apply relaxation toward targets (without mass
+        # change dS can be -1e-14 mm by rounding: that is not melt):
+        if dS < -1e-6:
             # warm regime: relax toward rmlt if rhos < rmlt
             if rhos < rmlt:
                 rhos = rmlt + (rhos - rmlt) * exp_fac

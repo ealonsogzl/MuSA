@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="img/MuSA_logo_dark.png">
-    <img src="img/MuSA_logo.png" alt="MuSA: Multiple Snow Data Assimilation System" width="330">
-  </picture>
+  <img src="img/MuSA_logo.png" alt="MuSA: Multiple Snow Data Assimilation System" width="366">
 </p>
 
 <p align="center">
@@ -43,25 +40,44 @@ The support of other variables like liquid water content, density, ice content e
 ### Data assimilation algorithms
 There are different data assimilation and resampling algorithms implemented in MuSA.  Some testing should be done when developing data assimilation experiments, as the performance may be different depending on the problem to solve, and regarding the literature there is not a clear winner. Also, the computational cost will be different, and may be a strong conditioner in some situations.
 
-Filters:
--   Particle Filter (PF)
--   Ensemble Kalman filter (EnKF)
--   Iterative ensemble Kalman filter (IEnKF)
+- **Filters** update the simulation at each observation, or every `filter_DAW` time steps: Particle Filter (`PF`), Ensemble Kalman Filter (`EnKF`) and Iterative Ensemble Kalman Filter (`IEnKF`).
+- **Smoothers** use all the observations of the season at once: Particle Batch Smoother (`PBS`), Adaptive PBS (`AdaPBS`), Proposal PBS (`ProPBS`), Ensemble Smoother (`ES`), Iterative ES (`IES`), Particle-adjusted IES (`PIES`), Robust Adaptive Metropolis initialised by IES (`IES-MCMC`) and the same with an emulator instead of the model (`IES-MCMC_AI`).
 
-Smoothers:
--   Particle Batch Smoother (PBS)
--   Adaptive Particle Batch Smoother (AdaPBS)
--   Ensemble Smoother (ES)
--   Iterative Ensemble Smoother (IES)
--   Particle-adjusted Iterative Ensemble Smoother (PIES)
--   Robust Adaptive Metropolis initialised by IES (IES-MCMC)
-    
-Resampling (for particle filters only):
--   Bootstrapping
--   Residual resampling
--   Stratified resampling
--   Systematic resampling
--   Redraw from a normal approximation of the posterior
+Not all the options of [config.py](config.py) act with all of them:
+
+| Option | Algorithms |
+|---|---|
+| `max_iterations` | `IEnKF`, `AdaPBS`, `ProPBS`, `IES`, `PIES`, `IES-MCMC`, `IES-MCMC_AI` |
+| `resampling_algorithm` | `PF`, `PBS`, `ProPBS`, `PIES` |
+| `filter_DAW` | `PF`, `EnKF`, `IEnKF` |
+| `Spatial_propagation` | `EnKF`, `IEnKF`, `ES`, `IES` |
+
+With `Spatial_propagation`, set `max_iterations = 1` for `EnKF` and `ES`.
+
+`ProPBS` and `PIES` need more `ensemble_members` than `vars_to_perturbate`. `AdaPBS` needs many more: `Neffthrs * ensemble_members`, rounded, must be larger than the number of variables (26 members with two variables and `Neffthrs = 0.1`).
+
+`da_algorithm = "deterministic_OL"` runs the model without assimilation.
+
+#### Assimilation windows
+- **Smoothers:** one window per season, starting at `season_ini_month` and `season_ini_day`. They need `filter_DAW = None`.
+- **Filters:** with `filter_DAW = None`, one window per observation, which ends at it. With `filter_DAW = n`, windows of `n` time steps (720 is 30 days of hourly forcing), and all the observations in a window are assimilated together. A window without observations joins the next one. This option is experimental.
+
+#### From one window to the next
+At the end of a window, each member passes its state (the snowpack) and its perturbation parameters to the next one. Two options control it, in this order:
+
+1. `resampling_algorithm` repeats the members with large weights and removes those with small weights, states and parameters together. It can be `"bootstrapping"`, `"residual_resample"`, `"stratified_resample"`, `"systematic_resample"` or `"no_resampling"`. It only acts with the algorithms that give weights (in the table above): with the others, all the members are equally likely.
+2. `DAW_parameters` chooses the parameters of the next window, with one value per variable of `vars_to_perturbate`:
+
+| Value | Parameters of the next window |
+|---|---|
+| `"keep"` | Those of each member at the end of the window (after the resampling) |
+| `"prior"` | New ones, from the prior of `constants.py` |
+| `"posterior"` | New ones, from a normal approximation of the posterior of the window |
+
+Some combinations to be careful with:
+- `PF` and `PBS` give weights to the members, but do not modify them. With `"no_resampling"` the observations of a window do not change the next one, except through the parameters with `"posterior"`.
+- With `"keep"` the parameters lose spread with each update. With `AdaPBS`, or with `PF` and `PBS` and resampling, many members end up with the same parameters: use `"prior"` or `"posterior"`.
+- With `Spatial_propagation`, run `pre_main_spatial.py` again after changing `DAW_parameters`. The new parameters keep the spatial correlation.
 
 ### Outputs
 The outputs of MuSA are pickles compressed with blosc, one per cell, written in `output_path` (`./DATA/RESULTS/` by default) as `cell_latid_lonid.pkl.blp`. Each file stores a dictionary containing the following dataframes:
@@ -126,6 +142,14 @@ mpiexec -n nprocess python -m mpi4py.futures main.py
 
 Where nprocess is the number of threads to be deployed. `mpi4py` and an MPI implementation are already included in the conda environment (on HPC clusters you may prefer to link it to the system MPI, see the [conda-forge documentation](https://conda-forge.org/docs/user/tipsandtricks/#using-external-message-passing-interface-mpi-libraries)); the default `multiprocessing` parallelization needs neither and is fully supported on Windows.
 
+To check the configuration and the input files before a run:
+
+```
+python main.py --check
+```
+
+It stops with the same errors as the run. Otherwise it prints a summary: cells, assimilation windows, runs of the model... It does not run the model or write any file, and it only reads the forcing of the first cell.
+
 These commands should run the reproducible example included in the repository. This example contains all the information needed by MuSA. It is composed of a few cells containing meteorological forcing and drone SfM derived snowdepth information. To change the configuration of MuSA, you should modify the [config.py](config.py) file. Also it is possible to modify the way MuSA generates the ensemble by modifying the [constants.py](constants.py) file. To run a simulation without data assimilation, use `implementation = "distributed"` (or `"point_scale"`) together with `da_algorithm = "deterministic_OL"`.
 Example scripts are also provided to run MuSA in distributed supercomputing facilities using [PBS](run_PBS.sh) (Portable Batch System, not Particle Batch Smoother :wink:) or [Slurm](run_slurm.sh) job arrays. The cells of the domain are split among `njobs` array tasks, and each task runs on one node with `nprocs` multiprocessing workers:
 
@@ -134,6 +158,8 @@ bash run_slurm.sh njobs nprocs   # or: bash run_PBS.sh njobs nprocs
 ```
 
 Set `parallelization = "HPC.array"`, `MPI = False` and `implementation = "distributed"` (or `"Spatial_propagation"`) in [config.py](config.py) first. The scripts check the configuration and compile FSM2 before submitting the array, and activate the `MuSA` conda environment inside each task. The environment name, memory per CPU and time limit can be changed with the `MUSA_ENV`, `MUSA_MEM_PER_CPU` and `MUSA_WALLTIME` variables, and cluster-specific options (partition, account...) can be added to the `#SBATCH`/`#PBS` lines. PBS/Slurm job arrays are only available on HPC clusters and are not used on a regular Windows workstation; use `parallelization = "multiprocessing"` there.
+
+The members of the ensemble of each cell can also run in parallel with `member_processes` in [config.py](config.py): every process that runs cells (the main one with `point_scale` or `parallelization = "sequential"`, or each worker of `multiprocessing` and `HPC.array`) runs its members in `member_processes` more processes, e.g. `nprocess = 4` and `member_processes = 2` on 8 cores (the processes of the cells mostly wait while their members run). The results do not change. It pays off at point scale and with fewer cells than cores, above all with slow models (SNOWPACK, or SMRT coupled to FSM2 or FSM2mem); with many cells the cores are already busy with the processes of the cells, and a higher `nprocess` does the same. Each process loads its own copy of MuSA in memory, and with job arrays each task needs `nprocs * member_processes` CPUs. It is ignored with MPI.
 
 If the spatial propagation is activated, it is necessary to launch the pre-processor that activates the spatial prior sampling before launching the main program.
 

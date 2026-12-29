@@ -6,7 +6,7 @@ import numpy as np
 from ._timestep import fsm2_timestep
 
 
-@njit(cache=True, fastmath=True)
+@njit(cache=True)
 def fsm2_run(params, dt, zT, zU, trans,
               elev, LW, Ps, Qa, Rf, Sdif, Sdir, Sf, Ta, Ua,
               alb0, vegh, VAI,

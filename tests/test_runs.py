@@ -37,6 +37,16 @@ CASES = {
     "distributed_dIm_PBS": dict(
         POINT, numerical_model="dIm", implementation='"distributed"'
     ),
+    # the same results as without member_processes (same reference)
+    "point_FSM2_PBS_member_processes": dict(
+        POINT, numerical_model="FSM2", member_processes="2"
+    ),
+    "distributed_dIm_PBS_member_processes": dict(
+        POINT,
+        numerical_model="dIm",
+        implementation='"distributed"',
+        member_processes="2",
+    ),
     "spatial_FSM2mem_IES": dict(
         POINT,
         numerical_model="FSM2mem",
@@ -84,8 +94,9 @@ class TestRuns(unittest.TestCase):
             with open(REFERENCE, "w") as f:
                 json.dump(cls.reference, f, indent=2, sort_keys=True)
 
-    def check(self, name):
+    def check(self, name, reference=None):
         values = CASES[name]
+        reference = reference or name
         fortran = shutil.which("gfortran")
         if values["numerical_model"] == "FSM2" and not fortran:
             self.skipTest("FSM2 needs gfortran")
@@ -101,10 +112,11 @@ class TestRuns(unittest.TestCase):
         self.assertEqual(s["posterior_nan"], 0)
         self.assertLess(s["error_posterior"], s["error_open_loop"])
         if UPDATE:
-            self.reference[name] = s
+            if reference == name:
+                self.reference[name] = s
             return
-        self.assertIn(name, self.reference, "no reference values")
-        for key, value in self.reference[name].items():
+        self.assertIn(reference, self.reference, "no reference values")
+        for key, value in self.reference[reference].items():
             self.assertAlmostEqual(
                 s[key], value, delta=1e-6 * max(1, abs(value)), msg=key
             )
@@ -123,6 +135,15 @@ class TestRuns(unittest.TestCase):
 
     def test_distributed_dIm_PBS(self):
         self.check("distributed_dIm_PBS")
+
+    def test_point_FSM2_PBS_member_processes(self):
+        self.check("point_FSM2_PBS_member_processes", "point_FSM2_PBS")
+
+    def test_distributed_dIm_PBS_member_processes(self):
+        # member processes inside the processes of the cells
+        self.check(
+            "distributed_dIm_PBS_member_processes", "distributed_dIm_PBS"
+        )
 
     def test_spatial_FSM2mem_IES(self):
         self.check("spatial_FSM2mem_IES")
