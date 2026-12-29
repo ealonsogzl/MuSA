@@ -43,25 +43,50 @@ The support of other variables like liquid water content, density, ice content e
 ### Data assimilation algorithms
 There are different data assimilation and resampling algorithms implemented in MuSA.  Some testing should be done when developing data assimilation experiments, as the performance may be different depending on the problem to solve, and regarding the literature there is not a clear winner. Also, the computational cost will be different, and may be a strong conditioner in some situations.
 
-Filters:
--   Particle Filter (PF)
--   Ensemble Kalman filter (EnKF)
--   Iterative ensemble Kalman filter (IEnKF)
+The **filters** update the simulation at each observation, or every `filter_DAW` time steps. The **smoothers** use all the observations of the season at once.
 
-Smoothers:
--   Particle Batch Smoother (PBS)
--   Adaptive Particle Batch Smoother (AdaPBS)
--   Ensemble Smoother (ES)
--   Iterative Ensemble Smoother (IES)
--   Particle-adjusted Iterative Ensemble Smoother (PIES)
--   Robust Adaptive Metropolis initialised by IES (IES-MCMC)
-    
-Resampling (for particle filters only):
--   Bootstrapping
--   Residual resampling
--   Stratified resampling
--   Systematic resampling
--   Redraw from a normal approximation of the posterior
+| `da_algorithm` | Name | Type | Uses `max_iterations` | `resampling_algorithm` | `Spatial_propagation` | Minimum `ensemble_members` ¹ |
+|---|---|---|:---:|:---:|:---:|:---:|
+| `PF` | Particle Filter | Filter | – | ✔ | – | 2 |
+| `EnKF` | Ensemble Kalman Filter | Filter | – | – | ✔ ² | 2 |
+| `IEnKF` | Iterative Ensemble Kalman Filter | Filter | ✔ | – | ✔ | 2 |
+| `PBS` | Particle Batch Smoother | Smoother | – | ✔ | – | 2 |
+| `AdaPBS` | Adaptive Particle Batch Smoother | Smoother | ✔ | – | – | 26 ³ |
+| `ProPBS` | Proposal Particle Batch Smoother | Smoother | ✔ | ✔ | – | 3 |
+| `ES` | Ensemble Smoother | Smoother | – | – | ✔ ² | 2 |
+| `IES` | Iterative Ensemble Smoother | Smoother | ✔ | – | ✔ | 2 |
+| `PIES` | Particle-adjusted Iterative Ensemble Smoother | Smoother | ✔ | ✔ | – | 3 |
+| `IES-MCMC` | Robust Adaptive Metropolis initialised by IES | Smoother | ✔ | – | – | 2 |
+| `IES-MCMC_AI` | As IES-MCMC, with an emulator instead of the model | Smoother | ✔ | – | – | 2 |
+
+¹ To run with two `vars_to_perturbate`, not a recommended size: use many more. `ProPBS` and `PIES` need more members than variables.
+
+² Set `max_iterations = 1`.
+
+³ `Neffthrs * ensemble_members`, rounded, must be larger than the number of variables: with `Neffthrs = 0.1`, 15 members with one variable, 26 with two and 35 with three.
+
+`da_algorithm = "deterministic_OL"` runs the model without assimilation.
+
+#### Assimilation windows
+- **Smoothers:** one window per season, starting at `season_ini_month` and `season_ini_day`. They need `filter_DAW = None`.
+- **Filters:** with `filter_DAW = None`, one window per observation, which ends at it. With `filter_DAW = n`, windows of `n` time steps (720 is 30 days of hourly forcing), and all the observations in a window are assimilated together. A window without observations joins the next one. This option is experimental.
+
+#### From one window to the next
+At the end of a window, each member passes its state (the snowpack) and its perturbation parameters to the next one. Two options control it, in this order:
+
+1. `resampling_algorithm` repeats the members with large weights and removes those with small weights, states and parameters together. It can be `"bootstrapping"`, `"residual_resample"`, `"stratified_resample"`, `"systematic_resample"` or `"no_resampling"`. It only acts with the algorithms that give weights (✔ in the table): with the others, all the members are equally likely.
+2. `DAW_parameters` chooses the parameters of the next window, with one value per variable of `vars_to_perturbate`:
+
+| Value | Parameters of the next window |
+|---|---|
+| `"keep"` | Those of each member at the end of the window (after the resampling) |
+| `"prior"` | New ones, from the prior of `constants.py` |
+| `"posterior"` | New ones, from a normal approximation of the posterior of the window |
+
+Some combinations to be careful with:
+- `PF` and `PBS` give weights to the members, but do not modify them. With `"no_resampling"` the observations of a window do not change the next one, except through the parameters with `"posterior"`.
+- With `"keep"` the parameters lose spread with each update. With `AdaPBS`, or with `PF` and `PBS` and resampling, many members end up with the same parameters: use `"prior"` or `"posterior"`.
+- With `Spatial_propagation`, run `pre_main_spatial.py` again after changing `DAW_parameters`. The new parameters keep the spatial correlation.
 
 ### Outputs
 The outputs of MuSA are pickles compressed with blosc, one per cell, written in `output_path` (`./DATA/RESULTS/` by default) as `cell_latid_lonid.pkl.blp`. Each file stores a dictionary containing the following dataframes:
