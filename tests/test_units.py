@@ -1066,6 +1066,23 @@ class TestLinearProblem(unittest.TestCase):
                         "PF", "PBS", "PIES", "ProPBS", "deterministic_OL"),
                 )
 
+    def test_keep_with_repeated_members(self):
+        """A message if the resampling can leave parameters without spread."""
+        for algorithm, resampling, parameters, expected in (
+            ("AdaPBS", "no_resampling", ["prior", "keep"], True),
+            ("ProPBS", "bootstrapping", ["keep", "keep"], True),
+            ("PIES", "bootstrapping", ["keep", "posterior"], True),
+            ("AdaPBS", "no_resampling", ["prior", "posterior"], False),
+            ("PIES", "no_resampling", ["keep", "keep"], False),
+            ("PF", "bootstrapping", ["keep", "keep"], False),
+        ):
+            out = io.StringIO()
+            with config(da_algorithm=algorithm, DAW_parameters=parameters,
+                        resampling_algorithm=resampling), \
+                    contextlib.redirect_stdout(out):
+                ifn.pre_cheks()
+            self.assertEqual("Singular matrix" in out.getvalue(), expected)
+
     def test_few_members(self):
         """2 parameters: their covariance needs more than 2 particles."""
         for algorithm, few in (("AdaPBS", 25), ("ProPBS", 2), ("PIES", 2)):

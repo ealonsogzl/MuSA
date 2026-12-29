@@ -140,6 +140,22 @@ def pre_cheks():
             '"posterior" in DAW_parameters (with "keep" they collapse)'
         )
 
+    # The repeated members have the same parameters, and these algorithms
+    # need their covariance
+    if "keep" in cfg.DAW_parameters and (
+        cfg.da_algorithm == "AdaPBS"  # it always resamples
+        or (
+            cfg.da_algorithm in ("ProPBS", "PIES")
+            and cfg.resampling_algorithm != "no_resampling"
+        )
+    ):
+        print(
+            '{} with "keep" in DAW_parameters: the resampling can leave all '
+            "the members with the same parameters. If the run stops with "
+            '"Singular matrix", or never finishes (AdaPBS), use "prior" or '
+            '"posterior"'.format(cfg.da_algorithm)
+        )
+
     if cfg.filter_DAW is not None and cfg.da_algorithm not in (
         "PF",
         "EnKF",
