@@ -64,17 +64,13 @@ def pre_cheks():
 
     if (
         cfg.resampling_algorithm != "no_resampling"
-        and cfg.da_algorithm not in ("PF", "PBS", "deterministic_OL")
+        and cfg.da_algorithm
+        not in ("PF", "PBS", "PIES", "ProPBS", "deterministic_OL")
     ):
-        raise Exception(
-            "resampling_algorithm is only for PF and PBS: set it to "
-            '"no_resampling" with ' + cfg.da_algorithm
-        )
-
-    if cfg.redraw_prior and any(cfg.DAW_rejuvenation):
-        raise Exception(
-            "Choose between redraw_prior (new parameters from the posterior "
-            "of the previous window) and DAW_rejuvenation (from the prior)"
+        print(
+            "resampling_algorithm does nothing with {}: all its members have "
+            "the same weight (only PF, PBS, PIES and ProPBS give "
+            "weights)".format(cfg.da_algorithm)
         )
 
     # the covariance of the parameters needs more particles than parameters
@@ -99,9 +95,9 @@ def pre_cheks():
     ):
         print(
             'PF with resampling_algorithm = "no_resampling": the observations '
-            "do not change the next DA windows. To run it as a filter use "
-            "another resampling_algorithm, with DAW_rejuvenation or "
-            "redraw_prior (otherwise the parameters collapse)"
+            "do not change the states of the next DA windows. To run it as a "
+            'filter use another resampling_algorithm, with "prior" or '
+            '"posterior" in DAW_parameters (with "keep" they collapse)'
         )
 
     if cfg.filter_DAW is not None and cfg.da_algorithm not in (
@@ -200,9 +196,12 @@ def pre_cheks():
             "also the DA_Results columns of the errors)"
         )
 
-    if len(cfg.DAW_rejuvenation) != len(cfg.vars_to_perturbate):
+    if len(cfg.DAW_parameters) != len(cfg.vars_to_perturbate) or not set(
+        cfg.DAW_parameters
+    ) <= {"keep", "prior", "posterior"}:
         raise Exception(
-            "DAW_rejuvenation needs one value per vars_to_perturbate"
+            'DAW_parameters needs one value ("keep", "prior" or "posterior") '
+            "per vars_to_perturbate"
         )
 
     if cfg.implementation == "Spatial_propagation" and len(cfg.c) not in (

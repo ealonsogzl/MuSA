@@ -822,21 +822,17 @@ def systematic_resample(weights):
 
 def resampled_indexes(weights):
     """
-    Parameters
-    ----------
-    weights : TYPE
-        DESCRIPTION.
-
-    Returns
-    -------
-    indexes : TYPE
-        DESCRIPTION.
-
+    Indexes of the members that go on in the next DA window
+    (resampling_algorithm). All of them if they have the same weight.
     """
 
     resampling_algorithm = cfg.resampling_algorithm
 
-    if resampling_algorithm == "stratified_resample":
+    if resampling_algorithm == "no_resampling" or np.all(
+        weights == weights[0]
+    ):
+        indexes = np.arange(0, len(weights), 1, dtype=int)
+    elif resampling_algorithm == "stratified_resample":
         indexes = stratified_resample(weights)
     elif resampling_algorithm == "residual_resample":
         indexes = residual_resample(weights)
@@ -844,8 +840,6 @@ def resampled_indexes(weights):
         indexes = bootstrapping(weights)
     elif resampling_algorithm == "systematic_resample":
         indexes = systematic_resample(weights)
-    elif resampling_algorithm == "no_resampling":
-        indexes = np.arange(0, len(weights), 1, dtype=int)
     return indexes
 
 
@@ -991,92 +985,27 @@ def get_parameters(Ensemble, j):
     return param_arr
 
 
-def get_shape_from_noise(noise_dict, wgth, lowNeff):
+def posterior_shape(Ensemble, timestep=0):
     """
-    redraw_prior (PF and PBS): mean and standard deviation of the posterior
-    of each perturbation parameter (in normal space), one row per variable
-    of vars_to_perturbate.
+    Mean and standard deviation of the posterior of each perturbation
+    parameter, in normal space: {variable: (mean, sd)}. The parameters only
+    change with the timestep of the window with add_dynamic_noise.
     """
+    noise = Ensemble.noise_iter
+    if cfg.da_algorithm in ["IES-MCMC_AI", "IES-MCMC"]:
+        noise = Ensemble.noise_mcmc  # sample of the chain
 
-    vars_to_perturbate = cfg.vars_to_perturbate
-    perturbation_strategy = cfg.perturbation_strategy
-    ensemble_members = cfg.ensemble_members
-    upper_bounds = cnt.upper_bounds
-    lower_bounds = cnt.lower_bounds
-
-    storage = np.ones((len(vars_to_perturbate), 2))
-
-    for count, var in enumerate(vars_to_perturbate):
-
-        var_temp = [
-            noise_dict[mbr][var].copy() for mbr in range(ensemble_members)
-        ]
-        var_temp = np.asarray(var_temp)
-        var_temp = np.squeeze(var_temp)
-
-        # Transform this from log-space to make it normally distributed
-        if perturbation_strategy[count] == "lognormal":
-            var_temp = np.log(var_temp)
-
-        if perturbation_strategy[count] in [
-            "logitnormal_mult",
-            "logitnormal_adi",
-        ]:
-            var_temp = met.glogit(
-                var_temp, lower_bounds[var], upper_bounds[var]
-            )
-
-        # reduce the timeserie to its mean
-
-        d1 = DescrStatsW(np.squeeze(var_temp), weights=wgth)
-        mu = np.mean(d1.mean)
-        sigma = np.mean(d1.std)
-
-        # Fix to recover from collapse through particle rejuvenation
-        if lowNeff:
-            sigma = cnt.sd_errors[var] * cnt.sdfrac
-
-        storage[count, 0] = mu
-        storage[count, 1] = sigma
-
-    return storage
-
-
-def redraw(func_shape):
-    """
-    redraw_prior (PF and PBS): new perturbation parameters of a member,
-    drawn from the posterior shape of the previous window.
-    """
-
-    perturbation_strategy = cfg.perturbation_strategy
-    upper_bounds = cnt.upper_bounds
-    lower_bounds = cnt.lower_bounds
-
-    storage = np.ones(len(perturbation_strategy))
-
-    for count, var in enumerate(perturbation_strategy):
-
-        mu = func_shape[count, 0].copy()
-        sigma = func_shape[count, 1].copy()
-
-        new_pert = mu + sigma * np.random.randn(1)
-        if var == "lognormal":
-            # re-draw in log-space
-            new_pert = np.exp(new_pert)
-
-        if perturbation_strategy[count] in [
-            "logitnormal_mult",
-            "logitnormal_adi",
-        ]:
-
-            varindict = cfg.vars_to_perturbate[count]
-            new_pert = met.gexpit(
-                new_pert, lower_bounds[varindict], upper_bounds[varindict]
-            )
-
-        storage[count] = new_pert[0]
-
-    return storage
+    shape = {}
+    for var, strategy in zip(
+        cfg.vars_to_perturbate, cfg.perturbation_strategy
+    ):
+        values = np.array([[member[var][timestep] for member in noise]])
+        values = transform_space(
+            values, "to_normal", pert_stra=strategy, vari=var
+        )
+        stats = DescrStatsW(values[0], weights=Ensemble.wgth)
+        shape[var] = stats.mean, stats.std
+    return shape
 
 
 def kalman_iterations(Ensemble, step, max_iterations, train=False):
@@ -1144,12 +1073,10 @@ def implement_assimilation(Ensemble, step):
 
     # implement assimilation
     if da_algorithm in ["PBS", "PF"]:
+        # The posterior is the prior ensemble with weights
+        Ensemble.iter_update(create=False)
         # Check if there are observations to assim, or all weitgs = 1
-        if np.isnan(Ensemble.observations).all():
-
-            Result["resampled_particles"] = np.arange(Ensemble.members)
-
-        else:
+        if not np.isnan(Ensemble.observations).all():
 
             predicted = get_predictions(list_state, var_to_assim)
 
@@ -1169,14 +1096,7 @@ def implement_assimilation(Ensemble, step):
                 )
                 Ensemble.lowNeff = True
 
-            else:
-                Ensemble.lowNeff = False
-
             Ensemble.wgth = wgth
-
-            resampled_particles = resampled_indexes(wgth)
-
-            Result["resampled_particles"] = resampled_particles
 
     elif da_algorithm == "ProPBS":
         # Check if there are observations to assim, or all weitgs = 1
@@ -1438,9 +1358,6 @@ def implement_assimilation(Ensemble, step):
                 )
                 Ensemble.lowNeff = True
 
-            else:
-                Ensemble.lowNeff = False
-
             Ensemble.wgth = wgth
 
     elif da_algorithm in ["IES-MCMC"]:
@@ -1448,9 +1365,8 @@ def implement_assimilation(Ensemble, step):
 
             Ensemble.iter_update(create=False)
             # No observations: the posterior is the prior
-            post_sample = get_parameters(Ensemble, 0)
+            Ensemble.noise_mcmc = Ensemble.noise.copy()
             Ensemble.state_members_mcmc = Ensemble.state_membres.copy()
-            pass
 
         else:
             observations_sbst_masked, r_cov, _, _ = kalman_iterations(
@@ -1491,9 +1407,8 @@ def implement_assimilation(Ensemble, step):
 
             Ensemble.iter_update(create=False)
             # No observations: the posterior is the prior
-            post_sample = get_parameters(Ensemble, 0)
+            Ensemble.noise_mcmc = Ensemble.noise.copy()
             Ensemble.state_members_mcmc = Ensemble.state_membres.copy()
-            pass
 
         else:
             observations_sbst_masked, r_cov, mask, _ = kalman_iterations(
@@ -1556,75 +1471,9 @@ def implement_assimilation(Ensemble, step):
     else:
         raise Exception("Assim not implemented")
 
-    # get perturbations
-
-    for cont, var_p in enumerate(vars_to_perturbate):
-
-        # Get perturbation parameters"""
-
-        if cfg.da_algorithm in ["PF", "PBS"]:
-
-            noise_ens_temp = [
-                Ensemble.noise[x][var_p] for x in range(len(Ensemble.noise))
-            ]
-            noise_ens_temp = np.vstack(noise_ens_temp)
-
-            noise_ens_temp = transform_space(
-                noise_ens_temp[:, 0][np.newaxis, :],
-                "to_normal",
-                pert_stra=cfg.perturbation_strategy[cont],
-                vari=var_p,
-            )
-
-            d1 = DescrStatsW(np.squeeze(noise_ens_temp), weights=Ensemble.wgth)
-            noise_tmp_avg = d1.mean
-            noise_tmp_sd = d1.std
-        elif cfg.da_algorithm in [
-            "EnKF",
-            "IEnKF",
-            "ProPBS",
-            "AdaPBS",
-            "ES",
-            "IES",
-            "PIES",
-        ]:
-            noise_ens_temp = [
-                Ensemble.noise_iter[x][var_p]
-                for x in range(len(Ensemble.noise_iter))
-            ]
-            noise_ens_temp = np.vstack(noise_ens_temp)
-
-            noise_ens_temp = transform_space(
-                noise_ens_temp[:, 0][np.newaxis, :],
-                "to_normal",
-                pert_stra=cfg.perturbation_strategy[cont],
-                vari=var_p,
-            )
-
-            d1 = DescrStatsW(np.squeeze(noise_ens_temp), weights=Ensemble.wgth)
-            noise_tmp_avg = d1.mean
-            noise_tmp_sd = d1.std
-
-        elif cfg.da_algorithm in ["IES-MCMC_AI", "IES-MCMC"]:
-
-            noise_ens_temp = transform_space(post_sample, "to_normal")[cont, :]
-            d1 = DescrStatsW(noise_ens_temp, weights=Ensemble.wgth)
-            noise_tmp_avg = d1.mean
-            noise_tmp_sd = d1.std
-
-            noise_tmp_avg = np.repeat(noise_tmp_avg, Ensemble.forcing.shape[0])
-            noise_tmp_sd = np.repeat(noise_tmp_sd, Ensemble.forcing.shape[0])
-        else:
-            raise Exception("Assim algo not implemented")
-
-        Result[var_p + "_noise_mean"] = noise_tmp_avg
-        Result[var_p + "_noise_sd"] = noise_tmp_sd
-
-    # redraw_prior: the members of the next window draw new parameters from
-    # the posterior shape (redraw, in Ensemble.create)
-    if cfg.redraw_prior and da_algorithm in ["PF", "PBS"]:
-        Ensemble.func_shape_arr = get_shape_from_noise(
-            Ensemble.noise, Ensemble.wgth, Ensemble.lowNeff
-        )
+    # Perturbation parameters
+    for var_p, (mean, sd) in posterior_shape(Ensemble).items():
+        Result[var_p + "_noise_mean"] = mean
+        Result[var_p + "_noise_sd"] = sd
 
     return Result

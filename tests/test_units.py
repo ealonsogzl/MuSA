@@ -197,15 +197,15 @@ class TestSpatialWindows(unittest.TestCase):
         self.assertLess(len(starts), len(self.del_t) // 720)
 
     def test_prior_maps(self):
-        """One per window with DAW_rejuvenation, smoothers and filters."""
+        """One per window unless all the parameters are kept."""
         for algorithm in ("IES", "EnKF"):
             with config(implementation="Spatial_propagation", filter_DAW=None,
                         da_algorithm=algorithm, load_prev_run=False):
                 starts = spM.domain_steps()
-                for renew, maps in (([True, True], len(starts)),
-                                    ([True, False], len(starts)),
-                                    ([False, False], 1)):
-                    with config(DAW_rejuvenation=renew):
+                for origin, maps in ((["prior", "prior"], len(starts)),
+                                     (["keep", "posterior"], len(starts)),
+                                     (["keep", "keep"], 1)):
+                    with config(DAW_parameters=origin):
                         self.assertEqual(spM.n_prior_maps(starts), maps)
 
     def test_empty_date(self):
@@ -857,6 +857,15 @@ class TestResampling(unittest.TestCase):
             copied = np.unique(getattr(flt, name)(w))
             np.testing.assert_array_equal(copied, [20, 70], err_msg=name)
 
+    def test_same_weights(self):
+        """Nothing to resample: every member goes on once."""
+        for name in ("residual_resample", "stratified_resample",
+                     "systematic_resample", "bootstrapping"):
+            with config(resampling_algorithm=name):
+                np.testing.assert_array_equal(
+                    flt.resampled_indexes(np.full(30, 1 / 30)), np.arange(30)
+                )
+
 
 class TestScalars(unittest.TestCase):
     """
@@ -870,16 +879,6 @@ class TestScalars(unittest.TestCase):
         self.addCleanup(catch.__exit__, None, None, None)
         warnings.simplefilter("error", DeprecationWarning)
         np.random.seed(0)
-
-    def test_redraw_prior(self):
-        with config(vars_to_perturbate=["Ta", "Prec", "SW"],
-                    perturbation_strategy=["normal", "logitnormal_mult",
-                                           "lognormal"]):
-            new = flt.redraw(np.array([[2.0, 0.0], [0.0, 0.0], [0.0, 0.0]]))
-        # without spread: the mean, in the space of each strategy
-        middle = (flt.cnt.lower_bounds["Prec"]
-                  + flt.cnt.upper_bounds["Prec"]) / 2
-        np.testing.assert_allclose(new, [2.0, middle, 1.0])
 
     def test_mcmc_with_emulator(self):
         parameters = np.random.randn(2, 20)
@@ -1050,18 +1049,22 @@ class TestLinearProblem(unittest.TestCase):
         """The prior collapses: ProPBS needs several proposals."""
         self.check("ProPBS", 0.02)
 
-    def test_resampling_only_with_pf_and_pbs(self):
-        for algorithm in ("PF", "PBS", "deterministic_OL"):
-            with config(da_algorithm=algorithm,
-                        resampling_algorithm="systematic_resample"):
-                ifn.pre_cheks()
-        for algorithm in ("EnKF", "IEnKF", "ES", "IES", "PIES", "ProPBS",
-                          "AdaPBS", "IES-MCMC", "IES-MCMC_AI"):
-            with config(da_algorithm=algorithm):
-                ifn.pre_cheks()
-                with config(resampling_algorithm="systematic_resample"):
-                    with self.assertRaisesRegex(Exception, "only for PF and"):
-                        ifn.pre_cheks()
+    def test_resampling_without_weights(self):
+        """A message with the algorithms that do not give weights."""
+        for algorithm in ("PF", "PBS", "PIES", "ProPBS", "deterministic_OL",
+                          "EnKF", "IEnKF", "ES", "IES", "AdaPBS", "IES-MCMC",
+                          "IES-MCMC_AI"):
+            for resampling in ("no_resampling", "systematic_resample"):
+                out = io.StringIO()
+                with config(da_algorithm=algorithm,
+                            resampling_algorithm=resampling), \
+                        contextlib.redirect_stdout(out):
+                    ifn.pre_cheks()
+                self.assertEqual(
+                    "does nothing with " + algorithm in out.getvalue(),
+                    resampling != "no_resampling" and algorithm not in (
+                        "PF", "PBS", "PIES", "ProPBS", "deterministic_OL"),
+                )
 
     def test_few_members(self):
         """2 parameters: their covariance needs more than 2 particles."""
@@ -1074,54 +1077,136 @@ class TestLinearProblem(unittest.TestCase):
                     ifn.pre_cheks()
 
 
-class TestRejuvenation(unittest.TestCase):
-    """DAW_rejuvenation: parameters of the next window from the prior."""
+class TestNextWindow(unittest.TestCase):
+    """States and parameters from a DA window to the next one."""
 
-    def rejuvenate(self, algorithm, renew, members=2000):
-        """Parameters (Ta, Prec) after a window that gave 5 and 7 to all."""
-        filtering = algorithm in ("PF", "PBS")
-        with config(da_algorithm=algorithm, ensemble_members=members,
-                    vars_to_perturbate=["Ta", "Prec"],
-                    perturbation_strategy=["normal", "lognormal"],
-                    DAW_rejuvenation=renew):
+    names = ["Ta", "Prec", "SW"]
+    strategies = ["normal", "logitnormal_mult", "lognormal"]
+    members, weighted = 500, 201
+
+    def window(self, algorithm, origin, resampling="no_resampling",
+               low=False, GSC_filename=None):
+        """
+        States and parameters (normal space) of the members in the window
+        after one with the states 0, 1, 2..., the parameters x and weights
+        (all of it in the members 100 and 200 if low).
+        """
+        import pandas as pd
+
+        rng = np.random.default_rng(0)
+        x = np.array([1.0, -1.0, 0.5])[:, None] + 0.2 * rng.normal(
+            size=(3, self.members))
+        weights = np.zeros(self.members)
+        weights[[100, 200] if low else slice(0, self.weighted)] = 1.0
+        weights /= weights.sum()
+        forcing = pd.DataFrame({name: np.ones(4) for name in self.names})
+        dumps = []
+
+        def run_members(members):
+            for _, dump in members:
+                dumps.append(int(dump[0]))
+                yield forcing, dump
+
+        with config(da_algorithm=algorithm, ensemble_members=self.members,
+                    vars_to_perturbate=self.names,
+                    perturbation_strategy=self.strategies,
+                    resampling_algorithm=resampling, DAW_parameters=origin):
             ens = SnowEnsemble(0, 0)
-            ens.forcing = np.zeros(3)  # only its length is used
-            ens.out_members = [np.full(1, m) for m in range(members)]
-            ens.noise = [{"Ta": np.full(3, 5.0), "Prec": np.full(3, 7.0)}
-                         for _ in range(members)]
-            if filtering:
-                ens.resample(np.full(members, 3))
-            else:
-                ens.noise_iter = [dict(n) for n in ens.noise]
+            ens.noise_iter = [
+                {name: np.repeat(value, 3) for name, value in zip(
+                    self.names, flt.transform_space(x, "from_normal")[:, m])}
+                for m in range(self.members)
+            ]
+            ens.noise_mcmc = ens.noise_iter
+            ens.out_members_iter = [np.full(1, m)
+                                    for m in range(self.members)]
+            ens.origin_dump = [np.zeros(1)]
+            ens.wgth, ens.lowNeff = weights, low
+            ens._run_members = run_members
+            ens._run_model = lambda *_: (forcing, np.zeros(1))
             np.random.seed(0)
-            ens.DAW_rejuvenation()
-        if filtering:  # the states are still the resampled ones
-            self.assertEqual({int(x[0]) for x in ens.out_members}, {3})
-        noise = ens.noise if filtering else ens.noise_iter
-        return [np.array([n[v] for n in noise]) for v in ("Ta", "Prec")]
+            ens.create(forcing, np.zeros(4), np.zeros(4), 1, GSC_filename)
+            # the new window starts without weights
+            np.testing.assert_allclose(ens.wgth, 1 / self.members)
+            self.assertFalse(ens.lowNeff)
+            new = flt.transform_space(flt.get_parameters(ens, 0), "to_normal")
+        return np.array(dumps), new, x
 
-    def test_new_parameters_from_the_prior(self):
-        mean, sd = flt.cnt.mean_errors, flt.cnt.sd_errors
-        for algorithm in ("PF", "PBS", "EnKF", "IEnKF", "IES", "AdaPBS"):
-            ta, prec = self.rejuvenate(algorithm, [True, True])
-            for x, v in ((ta, "Ta"), (np.log(prec), "Prec")):
-                self.assertEqual(np.ptp(x, axis=1).max(), 0)  # one value
-                self.assertAlmostEqual(x.mean(), mean[v], delta=0.1 * sd[v])
-                self.assertAlmostEqual(x.std(), sd[v], delta=0.1 * sd[v])
-            # only the variables with True
-            ta, prec = self.rejuvenate(algorithm, [True, False])
-            self.assertGreater(ta.std(), 0)
-            self.assertTrue((prec == 7.0).all())
-            ta, prec = self.rejuvenate(algorithm, [False, False])
-            self.assertTrue((ta == 5.0).all() and (prec == 7.0).all())
+    def check(self, x, mean, sd):
+        self.assertAlmostEqual(x.mean(), mean, delta=0.15 * sd)
+        self.assertAlmostEqual(x.std(), sd, delta=0.15 * sd)
 
-    def test_not_with_redraw_prior(self):
-        with config(da_algorithm="PF", redraw_prior=True,
-                    resampling_algorithm="systematic_resample"):
-            with config(DAW_rejuvenation=[False, False]):
-                ifn.pre_cheks()
-            with config(DAW_rejuvenation=[True, False]):
-                with self.assertRaisesRegex(Exception, "Choose between"):
+    def test_origin_of_the_parameters(self):
+        for algorithm in ("PF", "PIES", "IES", "IES-MCMC"):
+            states, new, x = self.window(
+                algorithm, ["keep", "prior", "posterior"])
+            np.testing.assert_array_equal(states, np.arange(self.members))
+            np.testing.assert_allclose(new[0], x[0])
+            self.check(new[1], flt.cnt.mean_errors["Prec"],
+                       flt.cnt.sd_errors["Prec"])
+            # the posterior has the weights of the window
+            posterior = x[2, :self.weighted]
+            self.check(new[2], posterior.mean(), posterior.std())
+            self.assertEqual(len(np.unique(new[2])), self.members)
+
+    def test_resampling(self):
+        """States and parameters together, then the new parameters."""
+        for resampling in ("bootstrapping", "residual_resample",
+                           "stratified_resample", "systematic_resample"):
+            states, new, x = self.window(
+                "PF", ["keep", "prior", "posterior"], resampling)
+            self.assertLess(states.max(), self.weighted)
+            np.testing.assert_allclose(new[0], x[0, states])
+            self.assertEqual(len(np.unique(new[1:])), 2 * self.members)
+
+    def test_collapse(self):
+        """Low Neff: the posterior with a part of the sd of the prior."""
+        states, new, x = self.window("PF", ["keep", "posterior", "posterior"],
+                                     "systematic_resample", low=True)
+        self.assertEqual(set(states), {100, 200})
+        for i, name in ((1, "Prec"), (2, "SW")):
+            self.check(new[i], x[i, [100, 200]].mean(),
+                       flt.cnt.sd_errors[name] * flt.cnt.sdfrac)
+
+    def test_prior_maps(self):
+        """
+        Spatial_propagation: "prior" is the map, "posterior" is the map with
+        the mean and sd of the posterior of the cell.
+        """
+        import netCDF4 as nc
+
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        z = np.random.default_rng(1).normal(size=(3, self.members))
+        prior = np.array([[table[name] for name in self.names] for table in (
+            flt.cnt.mean_errors, flt.cnt.sd_errors)], float)
+        with config(vars_to_perturbate=self.names,
+                    perturbation_strategy=self.strategies):
+            maps = flt.transform_space(
+                prior[0][:, None] + prior[1][:, None] * z, "from_normal")
+        with nc.Dataset(os.path.join(folder, "1_GSC.nc"), "w") as f:
+            for name, n in (("time", 1), ("lat", 1), ("lon", 1),
+                            ("N", self.members)):
+                f.createDimension(name, n)
+            for name, values in zip(self.names, maps):
+                f.createVariable(name, "f8", ("time", "lat", "lon", "N"))[
+                    :] = values
+        with config(implementation="Spatial_propagation",
+                    spatial_propagation_storage_path=folder):
+            _, new, x = self.window("IES", ["keep", "prior", "posterior"],
+                                    GSC_filename="1_GSC.nc")
+        np.testing.assert_allclose(new[0], x[0])
+        np.testing.assert_allclose(
+            new[1], prior[0, 1] + prior[1, 1] * z[1], rtol=1e-6)
+        posterior = x[2, :self.weighted]
+        np.testing.assert_allclose(
+            new[2], posterior.mean() + posterior.std() * z[2], rtol=1e-6)
+
+    def test_wrong_values(self):
+        for values in (["prior"], ["prior", "constants"], [True, True]):
+            with config(vars_to_perturbate=["Ta", "Prec"],
+                        DAW_parameters=values):
+                with self.assertRaisesRegex(Exception, "DAW_parameters"):
                     ifn.pre_cheks()
 
 

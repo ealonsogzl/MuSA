@@ -65,10 +65,10 @@ da_algorithm = "PBS"
 # use the whole season. WARNING: Highly experimental. Results may be unreliable
 # and the implementation may change.
 filter_DAW = None
-redraw_prior = False  # PF and PBS only, not with DAW_rejuvenation
 max_iterations = 4  # IEnKF, IES, IES-MCMC and AdaPBS
-# resampling_algorithm (PF and PBS only) from "bootstrapping",
-# residual_resample, stratified_resample, systematic_resample, no_resampling
+# Resampling at the end of each window (PF, PBS, PIES and ProPBS), from
+# "bootstrapping", "residual_resample", "stratified_resample",
+# "systematic_resample" or "no_resampling"
 resampling_algorithm = "no_resampling"
 ensemble_members = 100
 Neffthrs = 0.1  # Low Neff threshold
@@ -99,8 +99,9 @@ DAord_names = ["snow_days"]
 # vars_to_perturbate from "SW", "LW", "Prec", "Ta", "RH", "Ua", "PS
 vars_to_perturbate = ["Ta", "Prec"]
 
-# Draw new parameters from the prior in each assimilation window
-DAW_rejuvenation = [True, True]
+# Parameters of the next assimilation window: "keep" (those of the last one),
+# or new ones from the "prior" (constants.py) or from the "posterior"
+DAW_parameters = ["prior", "prior"]
 # seed to initialise the random number generator
 seed = None
 

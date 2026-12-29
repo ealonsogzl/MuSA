@@ -422,9 +422,20 @@ def perturb_parameters(
     member=None,
     noise=None,
     update=False,
-    readGSC=False,
+    prior=None,
     GSC_filename=None,
 ):
+    """
+    Perturb the forcing with the parameters of a member. noise: one value per
+    variable; those that are None are drawn from the prior: the maps of
+    GSC_filename (Spatial_propagation), the posteriors of the previous run
+    (load_prev_run) or constants.py. prior ({variable: (mean, sd)}, in normal
+    space) replaces the mean and sd of constants.py.
+    """
+    if noise is None:
+        noise = [None] * len(cfg.vars_to_perturbate)
+    if prior is None:
+        prior = {}
 
     forcing_copy = main_forcing.copy()
 
@@ -464,30 +475,31 @@ def perturb_parameters(
         var_tmp = vars_to_perturbate[idv]
         strategy_tmp = perturbation_strategy[idv]
 
-        if readGSC and (noise is None or cfg.DAW_rejuvenation[idv]):
+        if noise[idv] is not None:
+            noise_coef = np.repeat(noise[idv], n_steps)
+        elif GSC_filename is not None:
             # import here spatialMuSA to avoid circular import
             import modules.spatialMuSA as spM
             parameter = spM.read_parameter(
-                GSC_filename, lat_idx, lon_idx, var_tmp, member
+                GSC_filename,
+                lat_idx,
+                lon_idx,
+                var_tmp,
+                member,
+                prior.get(var_tmp),
             )
             noise_coef = np.repeat(parameter, n_steps)
-
-        elif noise is not None:
-            noise_coef = noise[idv]
-            noise_coef = np.repeat(noise_coef, n_steps)
+        elif cfg.load_prev_run:
+            noise_coef = create_noise_from_posterior(
+                posteriors, strategy_tmp, var_tmp
+            )
         else:
-            if cfg.load_prev_run:
-                noise_coef = create_noise_from_posterior(
-                    posteriors, strategy_tmp, var_tmp
-                )
-            else:
-                noise_coef = create_noise(
-                    strategy_tmp,
-                    n_steps,
-                    mean_errors[var_tmp],
-                    sd_errors[var_tmp],
-                    var_tmp,
-                )
+            mean, sd = prior.get(
+                var_tmp, (mean_errors[var_tmp], sd_errors[var_tmp])
+            )
+            noise_coef = create_noise(
+                strategy_tmp, n_steps, mean, sd, var_tmp
+            )
 
         noise_coef = add_process_noise(noise_coef, var_tmp, strategy_tmp)
         # If lognormal perturbation multiplicate, else add

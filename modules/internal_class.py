@@ -36,11 +36,6 @@ def _smrt_rows(observations):
     return np.unique(np.where(~np.isnan(observations))[0])
 
 
-def _last_values(noise):
-    """Last value of each perturbation parameter of a member."""
-    return np.vstack(list(noise.values()))[:, -1]
-
-
 def _run_member(forcing, dump, step, observations, temp_dest):
     """
     Run the model over the window with this forcing, from dump (the state at
@@ -141,20 +136,10 @@ class SnowEnsemble:
         self.out_members = [0 for i in range(self.members)]
         self.noise = [0 for i in range(self.members)]
 
-        if cfg.da_algorithm in [
-            "EnKF",
-            "IEnKF",
-            "ES",
-            "IES",
-            "IES-MCMC_AI",
-            "IES-MCMC",
-            "PIES",
-            "ProPBS",
-            "AdaPBS",
-        ]:
-            self.noise_iter = [0 for i in range(self.members)]
-            self.out_members_iter = [0 for i in range(self.members)]
-            self.out_members_iter_temporal = [0 for i in range(self.members)]
+        # Those of the posterior (the same ones with PF and PBS)
+        self.noise_iter = [0 for i in range(self.members)]
+        self.out_members_iter = [0 for i in range(self.members)]
+        self.out_members_iter_temporal = [0 for i in range(self.members)]
 
         # Inicialice prior weights = 1
         self.wgth = np.ones(self.members) / self.members
@@ -162,9 +147,6 @@ class SnowEnsemble:
 
         # Inicialice step value
         self.step = -1
-
-        # redraw_prior: posterior shape of the parameters (filters)
-        self.func_shape_arr = None
 
         # Inicialice obs and forz
         self.observations = []
@@ -238,12 +220,10 @@ class SnowEnsemble:
         observations_sbst,
         error_sbst,
         step,
-        readGSC=False,
         GSC_filename=None,
     ):
 
         self.step = step
-        self.wgth = np.ones(self.members) / self.members  # prior weights
         self.observations = observations_sbst.copy()
         self.errors = error_sbst.copy()
         self.forcing = forcing_sbst.copy()
@@ -252,6 +232,14 @@ class SnowEnsemble:
         # restart file with real_time_restart)
         from_dump = step != 0 or self.real_time_restart
 
+        # Parameters of each member (None: new ones, from prior)
+        parameters, prior = [None] * self.members, {}
+        if from_dump:
+            parameters, prior = self.next_window()
+        self.wgth = np.ones(self.members) / self.members  # prior weights
+        self.lowNeff = False
+
+        posteriors = None
         if cfg.load_prev_run:  # Use posteriors as priors
             filename = (
                 "cell_"
@@ -263,8 +251,8 @@ class SnowEnsemble:
             filename = os.path.join(cfg.output_path, filename)
             posteriors = fns.io_read(filename)["DA_Results"]
 
-        if readGSC:
-            GSC_path = os.path.join(
+        if GSC_filename is not None:  # maps of Spatial_propagation
+            GSC_filename = os.path.join(
                 cfg.spatial_propagation_storage_path, GSC_filename
             )
 
@@ -290,54 +278,17 @@ class SnowEnsemble:
         def members():  # forcing and initial state of each member
             for mbr in range(self.members):
 
-                if readGSC:
-                    member_forcing, noise[mbr] = met.perturb_parameters(
-                        forcing_sbst,
-                        lat_idx=self.lat_idx,
-                        lon_idx=self.lon_idx,
-                        member=mbr,
-                        # without DAW_rejuvenation, only in the first window
-                        noise=(
-                            _last_values(self.noise_iter[mbr])
-                            if from_dump
-                            else None
-                        ),
-                        readGSC=True,
-                        GSC_filename=GSC_path,
-                    )
-                elif cfg.load_prev_run:
-                    member_forcing, noise[mbr] = met.perturb_parameters(
-                        forcing_sbst,
-                        lat_idx=self.lat_idx,
-                        lon_idx=self.lon_idx,
-                        posteriors=posteriors,
-                    )
-                elif not from_dump:
-                    member_forcing, noise[mbr] = met.perturb_parameters(
-                        forcing_sbst
-                    )
-                else:
-                    if cfg.da_algorithm in ["PF", "PBS"]:
-                        if cfg.redraw_prior:
-                            # new parameters from the posterior shape
-                            noise_tmp = flt.redraw(self.func_shape_arr)
-                        else:
-                            # posterior parameters of the previous window
-                            noise_tmp = _last_values(self.noise[mbr])
-                    else:
-                        # if kalman is used, use the posterior noise of the
-                        # previous run
-                        noise_tmp = _last_values(self.noise_iter[mbr])
-                    member_forcing, noise[mbr] = met.perturb_parameters(
-                        forcing_sbst, noise=noise_tmp, update=True
-                    )
-
-                if not from_dump:
-                    dump = None
-                elif cfg.da_algorithm in ["PBS", "PF"]:
-                    dump = self.out_members[mbr]
-                else:  # if kalman, updated dump
-                    dump = self.out_members_iter[mbr]
+                member_forcing, noise[mbr] = met.perturb_parameters(
+                    forcing_sbst,
+                    lat_idx=self.lat_idx,
+                    lon_idx=self.lon_idx,
+                    posteriors=posteriors,
+                    member=mbr,
+                    noise=parameters[mbr],
+                    prior=prior,
+                    GSC_filename=GSC_filename,
+                )
+                dump = self.out_members_iter[mbr] if from_dump else None
 
                 yield member_forcing, dump
 
@@ -394,37 +345,40 @@ class SnowEnsemble:
     def update_iter_restarts(self):
         self.out_members_iter = self.out_members_iter_temporal.copy()
 
-    def resample(self, resampled_particles):
-
-        # Particles
-        new_out = [self.out_members[x].copy() for x in resampled_particles]
-        self.out_members = new_out.copy()
-
-        # Noise
-        new_out = [self.noise[x].copy() for x in resampled_particles]
-        self.noise = new_out.copy()
-
-    def DAW_rejuvenation(self):
+    def next_window(self):
         """
-        New parameters from the prior for the next DA window. The states are
-        not changed: they go on from the (resampled) members.
+        The end of a DA window as the start of the next one. The members
+        (states and parameters) are resampled with their weights, and then
+        DAW_parameters gives the origin of each parameter:
+        "keep": the one of the (resampled) member
+        "prior": a new one, from the prior of constants.py
+        "posterior": a new one, from a normal approximation of the posterior
+        Returns the parameters of each member (None: to be drawn) and the
+        mean and sd of those that are drawn from the posterior.
         """
-        # the parameters that create reads in the next window
-        noise = getattr(self, "noise_iter", self.noise)
-        for mbr in range(self.members):
-            for var, strategy, renew in zip(
-                cfg.vars_to_perturbate,
-                cfg.perturbation_strategy,
-                cfg.DAW_rejuvenation,
-            ):
-                if renew:
-                    noise[mbr][var] = met.create_noise(
-                        strategy,
-                        len(self.forcing),
-                        cnt.mean_errors[var],
-                        cnt.sd_errors[var],
-                        var,
-                    )
+        origins = dict(zip(cfg.vars_to_perturbate, cfg.DAW_parameters))
+
+        prior = {}
+        for var, (mean, sd) in flt.posterior_shape(self, timestep=-1).items():
+            if self.lowNeff:  # Fix to recover from collapse
+                sd = cnt.sd_errors[var] * cnt.sdfrac
+            if origins[var] == "posterior":
+                prior[var] = mean, sd
+
+        members = flt.resampled_indexes(self.wgth)
+        self.out_members_iter = [
+            self.out_members_iter[x].copy() for x in members
+        ]
+        self.noise_iter = [self.noise_iter[x].copy() for x in members]
+
+        parameters = [
+            [
+                noise[var][-1] if origin == "keep" else None
+                for var, origin in origins.items()
+            ]
+            for noise in self.noise_iter
+        ]
+        return parameters, prior
 
     def create_MCMC(self, mcmc_storage, step):
 

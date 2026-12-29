@@ -46,7 +46,6 @@ from modules.models import import_model
 
 model = import_model()
 import modules.results as res
-from statsmodels.stats.weightstats import DescrStatsW
 from fnmatch import fnmatchcase
 from modules.threading_utils import threadpool_limits_safe
 
@@ -753,12 +752,29 @@ def generate_prior_maps_onenode(ini_DA_window):
         create_corelated_nc(id_win)
 
 
-def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr):
-
+def read_parameter(GSC_filename, lat_idx, lon_idx, var_tmp, mbr, shape=None):
+    """
+    Parameter of a member in the prior maps. With shape (mean and sd in
+    normal space, "posterior" in DAW_parameters) they replace those of the
+    prior: the new parameters keep the spatial correlation of the map.
+    """
     f = nc.Dataset(GSC_filename)
     # plain array (dIm and snow17 numba functions reject masked arrays)
     parameter = np.ma.getdata(f.variables[var_tmp][:, lat_idx, lon_idx, mbr])
     f.close()
+
+    if shape is not None:
+        mean, sd = shape
+        strategy = cfg.perturbation_strategy[
+            cfg.vars_to_perturbate.index(var_tmp)
+        ]
+        z = flt.transform_space(
+            parameter[np.newaxis], "to_normal", strategy, var_tmp
+        )
+        z = (z - cnt.mean_errors[var_tmp]) / cnt.sd_errors[var_tmp]
+        parameter = flt.transform_space(
+            mean + sd * z, "from_normal", strategy, var_tmp
+        )[0]
     return parameter
 
 
@@ -782,18 +798,14 @@ def domain_steps():
     return steps["Assimilation_steps"][:-1]
 
 
-def new_prior_each_window():
-    """
-    With DAW_rejuvenation there are new prior parameters (maps) in every
-    window. Otherwise only in the first one, and then they go on with the
-    posterior of the previous window.
-    """
-    return any(cfg.DAW_rejuvenation)
-
-
 def n_prior_maps(ini_DA_window):
-    """Number of prior maps (N_GSC.nc) for the DA windows."""
-    return len(ini_DA_window) if new_prior_each_window() else 1
+    """
+    Number of prior maps (N_GSC.nc) for the DA windows: one per window if
+    any parameter is drawn again in each window, otherwise only the first.
+    """
+    if all(origin == "keep" for origin in cfg.DAW_parameters):
+        return 1
+    return len(ini_DA_window)
 
 
 def prepare_forcing(lat_idx, lon_idx, ini_DA_window, step):
@@ -1180,26 +1192,14 @@ def create_ensemble_cell(
             name_ensemble = glob.glob(name_ensemble)[0]
             Ensemble = ifn.io_read(name_ensemble)
 
-    # Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
-
-    # With real_time_restart the first window goes on with the posterior of
-    # the previous run (as in point_scale), unless there are new maps
-    if (
-        step == 0 and not Ensemble.real_time_restart
-    ) or new_prior_each_window():
-        GSC_filename = str(gsc_count) + "_GSC.nc"
-
-        Ensemble.create(
-            forcing_sbst,
-            observations_sbst,
-            error_sbst,
-            step,
-            readGSC=True,
-            GSC_filename=GSC_filename,
-        )
-
-    else:  # posterior parameters and states of the last window
-        Ensemble.create(forcing_sbst, observations_sbst, error_sbst, step)
+    # The map is only read for the parameters that are drawn in this window
+    Ensemble.create(
+        forcing_sbst,
+        observations_sbst,
+        error_sbst,
+        step,
+        GSC_filename=str(gsc_count) + "_GSC.nc",
+    )
 
     # Save space. Not possible. If save space and no local or neig obs, the
     # output would be broken
@@ -1580,30 +1580,11 @@ def collect_results(lat_idx, lon_idx, list_of_simdic=None):
         if cfg.spatial_in_mem:
             list_of_simdic[step][fname] = None
 
-        step_results = {}
         # extract psoterior parameters
-        for cont, var_p in enumerate(cfg.vars_to_perturbate):
-
-            noise_ens_temp = [
-                Ensemble.noise_iter[x][var_p]
-                for x in range(len(Ensemble.noise_iter))
-            ]
-            noise_ens_temp = np.vstack(noise_ens_temp)
-            # one row with a value per member (constant in the window, there is
-            # no dynamic noise in Spatial_propagation)
-            noise_ens_temp = flt.transform_space(
-                noise_ens_temp[:, 0][np.newaxis, :],
-                "to_normal",
-                pert_stra=cfg.perturbation_strategy[cont],
-                vari=var_p,
-            )
-
-            d1 = DescrStatsW(noise_ens_temp[0], weights=Ensemble.wgth)
-            noise_tmp_avg = d1.mean
-            noise_tmp_sd = d1.std
-
-            step_results[var_p + "_noise_mean"] = noise_tmp_avg
-            step_results[var_p + "_noise_sd"] = noise_tmp_sd
+        step_results = {}
+        for var_p, (mean, sd) in flt.posterior_shape(Ensemble).items():
+            step_results[var_p + "_noise_mean"] = mean
+            step_results[var_p + "_noise_sd"] = sd
 
         res.storeDA(
             DA_Results,

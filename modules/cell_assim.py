@@ -194,12 +194,6 @@ def cell_assimilation(lat_idx, lon_idx):
                 mcmc_stat, Ensemble, time_dict, step, MCMC=True
             )
 
-        # Resample if filtering
-        if cfg.da_algorithm in ["PF", "PBS"]:
-            Ensemble.resample(step_results["resampled_particles"])
-        # Optionally, new parameters for the next window (after resampling)
-        Ensemble.DAW_rejuvenation()
-
     # Store OL
     res.storeOL(OL_Sim, Ensemble, observations_sbst, time_dict, step)
 
