@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="img/MuSA_logo_dark.png">
-    <img src="img/MuSA_logo.png" alt="MuSA: Multiple Snow Data Assimilation System" width="330">
-  </picture>
+  <img src="img/MuSA_logo.png" alt="MuSA: Multiple Snow Data Assimilation System" width="366">
 </p>
 
 <p align="center">
