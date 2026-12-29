@@ -47,6 +47,29 @@ z0sn = 0.001  # Snow roughness length (m)
 k = 0.75  # pldspersity
 
 # -----------------------------------
+# Snow microstructure for SMRT, only with SNOWPACK
+# -----------------------------------
+# Polydispersity of each layer (SMRT_k_layers = True in config.py), from the
+# classic grain size and the sphericity: k_convex, rising to k_hoar in depth
+# hoar. Both from Picard et al. (2022), doi:10.1029/2021AV000630
+k_factor = 1.0  # multiplies the k of all the layers, the one to perturb
+k_convex = 0.63  # all the grains except depth hoar
+k_hoar = 1.25  # depth hoar
+# Thresholds of SNOWPACK for depth hoar. The widths of the transition are not
+# from the literature
+d_hoar = 1.5  # classic grain size (mm)
+d_hoar_width = 0.2  # (mm), not from the literature
+sp_hoar = 0.4  # sphericity
+sp_hoar_width = 0.05  # not from the literature
+# Lower limit of the specific surface area (m2 kg-1) of the angular grains, or
+# None (no limit). Works with the same k in all the layers and with
+# SMRT_k_layers. The optical grains of SNOWPACK are about twice as large as
+# measured (Leppanen et al. 2015, doi:10.3189/2015JoG14J026). A reasonable value
+# is 11, measured in tundra depth hoar (Meloche et al. 2022,
+# doi:10.5194/tc-16-87-2022)
+ssa_min_hoar = None
+
+# -----------------------------------
 # Default dIm model and snow17 parameters
 # -----------------------------------
 DMF = 3.0 / 24  # Degree melt index [dIm model]
@@ -109,6 +132,7 @@ mean_errors = {
     "RH": 0,
     "Ua": -0.14,
     "Ps": 0,
+    "k_factor": 0,  # SMRT_k_layers, for "logitnormal_mult"
 }
 
 
@@ -124,6 +148,7 @@ sd_errors = {
     "RH": 8.9,
     "Ua": 0.53,
     "Ps": 100,
+    "k_factor": 0.5,
 }
 
 # -----------------------------------
@@ -138,6 +163,7 @@ upper_bounds = {
     "RH": 10,
     "Ua": 10,
     "Ps": 10,
+    "k_factor": 1.5,
 }
 
 # -----------------------------------
@@ -152,6 +178,7 @@ lower_bounds = {
     "RH": -10,
     "Ua": -10,
     "Ps": -10,
+    "k_factor": 0.5,
 }
 
 
@@ -166,6 +193,7 @@ dyn_noise = {
     "RH": 0.01,
     "Ua": 0.01,
     "Ps": 0.01,
+    "k_factor": 0.01,
 }
 
 
