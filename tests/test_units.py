@@ -1077,6 +1077,56 @@ class TestLinearProblem(unittest.TestCase):
                     ifn.pre_cheks()
 
 
+class TestCheck(unittest.TestCase):
+    """python main.py --check"""
+
+    def summary(self, **values):
+        import main
+
+        out = io.StringIO()
+        with config(**values), contextlib.redirect_stdout(out), \
+                warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ifn.pre_cheks()
+            main.check_run()
+        lines = [x.strip().split(": ", 1) for x in out.getvalue().split("\n")]
+        return dict(x for x in lines if len(x) == 2)
+
+    def test_summary(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        files = dict(intermediate_path=folder, save_int_forcing=True,
+                     spatial_propagation_storage_path=folder)
+        runs = "runs of the model, whole period (at most)"
+        windows = "assimilation windows (at most)"
+        out = self.summary(implementation="point_scale", da_algorithm="PBS",
+                           ensemble_members=10, **files)
+        self.assertEqual((out["cells"], out[windows], out[runs]),
+                         ("1", "2", "11"))
+        out = self.summary(
+            implementation="Spatial_propagation", da_algorithm="IES",
+            ensemble_members=10, max_iterations=3, **files)
+        self.assertEqual((out["cells"], out[windows], out[runs]),
+                         ("9", "2", str(9 * 41)))
+        self.assertIn("0 of 2, run pre_main_spatial.py", out["prior maps"])
+        out = self.summary(implementation="distributed",
+                           da_algorithm="deterministic_OL", **files)
+        self.assertEqual(out[runs], "9")
+        self.assertEqual(os.listdir(folder), [])  # nothing is written
+
+    def test_wrong_values(self):
+        for name in ("implementation", "parallelization", "da_algorithm",
+                     "resampling_algorithm"):
+            with self.assertRaisesRegex(Exception, name + " must be one of"):
+                self.summary(**{name: "wrong"})
+        with self.assertRaisesRegex(Exception, "Forcing files not found"):
+            self.summary(nc_forcing_path="./DATA/wrong")
+        with self.assertRaisesRegex(Exception, "17 dates in dates_obs and 18"):
+            self.summary(dates_obs=sorted(helpers.cfg.dates_obs)[1:])
+        with self.assertRaisesRegex(Exception, "is not an input of"):
+            self.summary(vars_to_perturbate=["Ta", "wrong"])
+
+
 class TestNextWindow(unittest.TestCase):
     """States and parameters from a DA window to the next one."""
 

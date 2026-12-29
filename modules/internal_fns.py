@@ -43,6 +43,46 @@ def pre_cheks():
     This function is a kind of helper, which tries to find problems in
     the configuration (it will be improved with time).
     """
+    options = {
+        "implementation": (
+            "point_scale",
+            "distributed",
+            "Spatial_propagation",
+        ),
+        "parallelization": ("sequential", "multiprocessing", "HPC.array"),
+        "da_algorithm": (
+            "PF",
+            "EnKF",
+            "IEnKF",
+            "PBS",
+            "ES",
+            "IES",
+            "deterministic_OL",
+            "IES-MCMC_AI",
+            "IES-MCMC",
+            "AdaPBS",
+            "ProPBS",
+            "PIES",
+        ),
+        "resampling_algorithm": (
+            "bootstrapping",
+            "residual_resample",
+            "stratified_resample",
+            "systematic_resample",
+            "no_resampling",
+        ),
+    }
+    for name, values in options.items():
+        if getattr(cfg, name) not in values:
+            raise Exception(
+                "{} must be one of {}, not {!r}".format(
+                    name, ", ".join(values), getattr(cfg, name)
+                )
+            )
+
+    if not glob.glob(os.path.join(cfg.nc_forcing_path, "*.nc")):
+        raise Exception("Forcing files not found in " + cfg.nc_forcing_path)
+
     if (
         cfg.implementation == "Spatial_propagation"
         and cfg.da_algorithm in ("ES", "EnKF")
@@ -952,6 +992,12 @@ def obs_array(dates_obs, lat_idx, lon_idx, window=None):
     for cont, obs_var in enumerate(obs_var_names):
 
         obs_values = np.concatenate(obs_storage[obs_var])
+        if len(obs_values) != len(obs_idx):
+            raise Exception(
+                "{} dates in dates_obs and {} in the observation files".format(
+                    len(obs_idx), len(obs_values)
+                )
+            )
 
         obs_vector = np.full(n_times, np.nan)
         obs_vector[obs_idx] = obs_values

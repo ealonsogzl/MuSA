@@ -151,6 +151,14 @@ mpiexec -n nprocess python -m mpi4py.futures main.py
 
 Where nprocess is the number of threads to be deployed. `mpi4py` and an MPI implementation are already included in the conda environment (on HPC clusters you may prefer to link it to the system MPI, see the [conda-forge documentation](https://conda-forge.org/docs/user/tipsandtricks/#using-external-message-passing-interface-mpi-libraries)); the default `multiprocessing` parallelization needs neither and is fully supported on Windows.
 
+To check the configuration and the input files before a run:
+
+```
+python main.py --check
+```
+
+It stops with the same errors as the run. Otherwise it prints a summary: cells, assimilation windows, runs of the model... It does not run the model or write any file, and it only reads the forcing of the first cell.
+
 These commands should run the reproducible example included in the repository. This example contains all the information needed by MuSA. It is composed of a few cells containing meteorological forcing and drone SfM derived snowdepth information. To change the configuration of MuSA, you should modify the [config.py](config.py) file. Also it is possible to modify the way MuSA generates the ensemble by modifying the [constants.py](constants.py) file. To run a simulation without data assimilation, use `implementation = "distributed"` (or `"point_scale"`) together with `da_algorithm = "deterministic_OL"`.
 Example scripts are also provided to run MuSA in distributed supercomputing facilities using [PBS](run_PBS.sh) (Portable Batch System, not Particle Batch Smoother :wink:) or [Slurm](run_slurm.sh) job arrays. The cells of the domain are split among `njobs` array tasks, and each task runs on one node with `nprocs` multiprocessing workers:
 

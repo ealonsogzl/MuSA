@@ -88,6 +88,7 @@ if cfg.numerical_model == "FSM2":
     if not os.path.isfile(model.model_binary_path()):
         sys.exit("FSM2 compilation failed")
 EOF
+python main.py --check
 
 qsub <<EOF
 #!/bin/bash

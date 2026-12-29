@@ -5,6 +5,7 @@ Author: Esteban Alonso González - alonsoe@ipe.csic.es
 """
 
 import modules.internal_fns as ifn
+import modules.met_tools as met
 import modules.spatialMuSA as spM
 import config as cfg
 
@@ -76,20 +77,93 @@ def print_parallelization(nprocess=None, task=None, ntasks=None):
         )
 
 
+def check_run():
+    """
+    python main.py --check: read the forcing and the observations of the
+    first cell, as the run does, and print a summary of the run. It does not
+    run the model or write any file.
+    """
+    if cfg.implementation == "point_scale":
+        cells = [ifn.nc_idx()]
+    else:
+        cells = ifn.expand_grid()
+    lat_idx, lon_idx = cells[0]
+
+    cfg.save_int_forcing = False
+    forcing = model.forcing_table(lat_idx, lon_idx)
+    if ifn.forcing_check(forcing):
+        print("NA's or inf found in: " + str(lat_idx) + "," + str(lon_idx))
+
+    summary = [
+        ("implementation", cfg.implementation),
+        ("model", cfg.numerical_model),
+        ("cells", len(cells)),
+        ("timesteps", len(forcing)),
+        ("algorithm", cfg.da_algorithm),
+    ]
+    runs = 1  # open loop
+
+    if cfg.da_algorithm != "deterministic_OL":
+
+        dates_obs = ifn.get_dates_obs()
+        observations, _ = ifn.obs_array(dates_obs, lat_idx, lon_idx)
+        if cfg.implementation == "point_scale":
+            values = observations.reshape(len(forcing), -1)
+            n_dates = np.isfinite(values).any(axis=1).sum()
+        else:
+            n_dates = len(ifn.domain_obs_dates())
+            # each cell has its own dates: the windows with all of them
+            observations = np.zeros_like(observations)
+        steps = ifn.simulation_steps(observations, dates_obs)
+        n_windows = len(steps["Assimilation_steps"]) - 1
+
+        # times that the members run in each window
+        n_iter = {"PF": 1, "PBS": 1, "ES": 2, "EnKF": 2}.get(
+            cfg.da_algorithm, 1 + cfg.max_iterations
+        )
+        if cfg.da_algorithm in ("IES-MCMC", "IES-MCMC_AI"):
+            n_iter += 1  # with the posterior of the chain
+        if cfg.load_prev_run:
+            n_iter = 1  # only from the posterior of the previous run
+        else:
+            met.perturb_parameters(forcing)
+            if cfg.da_algorithm == "IES-MCMC":
+                runs += cfg.chain_len
+        runs += n_iter * cfg.ensemble_members
+
+        summary += [
+            ("members", cfg.ensemble_members),
+            (
+                "dates with observations",
+                "{} of {}".format(n_dates, len(dates_obs)),
+            ),
+            ("assimilation windows (at most)", n_windows),
+        ]
+        if cfg.implementation == "Spatial_propagation":
+            n_maps = spM.n_prior_maps(range(n_windows))
+            path = os.path.join(
+                cfg.spatial_propagation_storage_path, "{}_GSC.nc"
+            )
+            found = sum(os.path.isfile(path.format(n)) for n in range(n_maps))
+            maps = "{} of {}".format(found, n_maps)
+            if found < n_maps:
+                maps += ", run pre_main_spatial.py before main.py"
+            summary.append(("prior maps", maps))
+
+    summary.append(
+        ("runs of the model, whole period (at most)", runs * len(cells))
+    )
+    print("No errors found (forcing and observations of the first cell)")
+    for name, value in summary:
+        print("  {}: {}".format(name, value))
+
+
 def MuSA():
     """
     This is the main function. Here the parallelization scheme and the
     implementation is selected. This function is just a wrapper of the real
     assimilation process, which is encapsulated in the cell_assimilation
     function.
-
-    Raises
-    ------
-    'Choose an available implementation'
-        An available implementation should be choosen.
-
-    'Choose an available parallelization scheme'
-        An available parallelization scheme should be choosen.
 
     Returns
     -------
@@ -166,10 +240,6 @@ def MuSA():
 
             inputs = [grid[ids, 0], grid[ids, 1]]
             ifn.safe_pool(cell_assimilation, inputs, nprocess)
-
-        else:
-
-            raise Exception("Choose an available paralelization scheme")
 
     elif cfg.implementation == "Spatial_propagation":
 
@@ -387,9 +457,6 @@ def MuSA():
             # Finished: a restart_run has nothing left to do
             logging.info(f"step: {len(ini_DA_window) + 1} - j: 0")
 
-    else:
-        raise Exception("Choose an available implementation")
-
 
 def check_platform():
 
@@ -412,6 +479,10 @@ if __name__ == "__main__":
 
     check_platform()
     ifn.pre_cheks()
+
+    if "--check" in sys.argv:
+        check_run()
+        sys.exit()
 
     # Id of this run (process), for the forcing copies of Spatial_propagation
     # (internal_fns.read_intermediate_forcing)
