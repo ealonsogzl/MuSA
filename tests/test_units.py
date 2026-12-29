@@ -342,6 +342,38 @@ class TestSpatialWait(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_restart_cells_done(self):
+        """restart_run: a cell already updated is not done again."""
+        save = tempfile.mkdtemp(prefix="musa_ens_")
+        output = tempfile.mkdtemp(prefix="musa_ens_")
+        try:
+            for folder, name in ((save, "1pri_ensbl_0_1_obsTrue"),
+                                 (save, "1_1it_ensbl_0_2_obsFalse"),
+                                 (output, "1_1it_ensbl_0_3_obsTrue"),
+                                 (output, "0_1it_ensbl_0_4_obsTrue")):
+                open(os.path.join(folder, name + ".pkl.blp"), "w").close()
+            with config(save_ensemble_path=save, output_path=output,
+                        max_iterations=2, restart_run=True):
+                self.assertEqual(len(spM.find_ensembles(1)), 3)
+                self.assertEqual(len(spM.find_ensembles(1, 0)), 2)
+                self.assertEqual(len(spM.find_ensembles(1, 1, "0_3_")), 1)
+                self.assertEqual(spM.find_ensembles(1, 0, "0_1_"), [])
+                with mock.patch.object(spM.ifn, "io_read") as read, \
+                        mock.patch.object(spM, "prepare_forcing") as forcing:
+                    for cell in ((0, 2), (0, 3)):
+                        spM.create_ensemble_cell(*cell, None, 1, 1)
+                        spM.spatial_assim(*cell, 1, 0)
+                        spM.spatial_assim(*cell, 1, 1)
+                read.assert_not_called()
+                forcing.assert_not_called()
+            with config(save_ensemble_path=save, output_path=output,
+                        max_iterations=2, restart_run=False):
+                self.assertEqual(len(spM.find_ensembles(1)), 1)
+                self.assertEqual(spM.find_ensembles(1, 0), [])
+        finally:
+            shutil.rmtree(save)
+            shutil.rmtree(output)
+
     def test_whole_files(self):
         """io_write: a file is under its name only when complete."""
         tmp = tempfile.mkdtemp(prefix="musa_ens_")

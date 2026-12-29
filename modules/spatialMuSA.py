@@ -1114,6 +1114,11 @@ def create_ensemble_cell(
 
     if in_mem is None:  # read at call time, not when importing
         in_mem = cfg.spatial_in_mem
+    # restart_run: cell already updated in this window, the prior is not needed
+    if cfg.restart_run and find_ensembles(
+        step, 0, "{}_{}_".format(lat_idx, lon_idx)
+    ):
+        return None
     real_time_restart = cfg.real_time_restart
 
     main_forcing, window, observations_sbst, error_sbst = prepare_forcing(
@@ -1244,6 +1249,28 @@ def check_failed_tasks():
             )
 
 
+def find_ensembles(step, j=None, cell=""):
+    """
+    Ensembles of a window, one per cell: the prior ones (j = None) or those of
+    iteration j. cell: "lat_lon_" of one cell. With restart_run, those of a
+    later iteration or already in output_path also count: the interrupted run
+    finished these cells, and the ensembles before them may not exist.
+    """
+    names = ["{}pri".format(step) if j is None else "{}_{}it".format(step, j)]
+    folders = [cfg.save_ensemble_path]
+    if cfg.restart_run:
+        later = range(0 if j is None else j + 1, cfg.max_iterations)
+        names += ["{}_{}it".format(step, k) for k in later]
+        folders.append(cfg.output_path)
+    files = {}
+    for folder in folders:
+        for name in names:
+            pattern = "{}_ensbl_{}*.pkl.blp".format(name, cell)
+            for f in glob.glob(os.path.join(folder, pattern)):
+                files.setdefault(f.split("_ensbl_")[-1], f)
+    return list(files.values())
+
+
 def wait_for_ensembles(step, HPC_task_id, j=None):
 
     grid = ifn.expand_grid()
@@ -1260,19 +1287,7 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
             time.sleep(2)
         return
 
-    if j is None:  # prior ensembles of the window
-        files = glob.glob(
-            os.path.join(
-                cfg.save_ensemble_path, "{step}pri*.pkl.blp".format(step=step)
-            )
-        )
-    else:
-        files = glob.glob(
-            os.path.join(
-                cfg.save_ensemble_path,
-                "{step}_{j}it*.pkl.blp".format(step=step, j=j),
-            )
-        )
+    files = find_ensembles(step, j)
 
     # wait until finish
     while True:
@@ -1309,33 +1324,30 @@ def wait_for_ensembles(step, HPC_task_id, j=None):
                         cfg.save_ensemble_path, cfg.output_path
                     ):
                         for f in files:
-                            shutil.move(f, cfg.output_path)
+                            shutil.move(
+                                f,
+                                os.path.join(
+                                    cfg.output_path, os.path.basename(f)
+                                ),
+                            )
 
             break
 
         else:
             check_failed_tasks()
             time.sleep(2)
-            if j is None:
-                files = glob.glob(
-                    os.path.join(
-                        cfg.save_ensemble_path,
-                        "{step}pri*.pkl.blp".format(step=step),
-                    )
-                )
-            else:
-                files = glob.glob(
-                    os.path.join(
-                        cfg.save_ensemble_path,
-                        "{step}_{j}it*.pkl.blp".format(step=step, j=j),
-                    )
-                )
+            files = find_ensembles(step, j)
 
 
 def spatial_assim(lat_idx, lon_idx, step, j, sim_dic=None, in_mem=None):
 
     if in_mem is None:  # read at call time, not when importing
         in_mem = cfg.spatial_in_mem
+    # restart_run: cell already updated by the interrupted run
+    if cfg.restart_run and find_ensembles(
+        step, j, "{}_{}_".format(lat_idx, lon_idx)
+    ):
+        return None
 
     # Open cell to assim
     if j == 0:
